@@ -96,7 +96,8 @@ macos)
     done
     ;;
 windows)
-    command -v makensis >/dev/null && pack NSIS || echo "==> makensis not found; skipping installer"
+    # A failed installer build fails the packaging (it used to be skipped silently, like a missing makensis).
+    if command -v makensis >/dev/null; then pack NSIS; else echo "==> makensis not found; skipping installer"; fi
     pack ZIP
     ;;
 esac

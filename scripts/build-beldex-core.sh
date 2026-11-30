@@ -6,6 +6,10 @@
 #   BELDEX_TARGET=win64 ./scripts/build-beldex-core.sh    # Windows x64, cross-compiled on Linux (needs
 #                                                          # g++-mingw-w64-x86-64-posix); output in build/win64
 #
+# BELDEX_ARCH sets the CPU target (-march). The default, "default", builds for any CPU of the architecture:
+# core's own default is "native", which ties the binaries to the build machine's CPU and makes them crash
+# ("illegal instruction") on older ones. BELDEX_ARCH=native only for a build that stays on this machine.
+#
 # BUILD_STATIC_DEPS downloads and statically builds Beldex's dependencies (boost, openssl,
 # sodium, zmq, sqlite, curl, …) so the GUI binary has no runtime dependency on them. The
 # first run takes a while; later runs are incremental.
@@ -97,6 +101,7 @@ esac
 echo "==> Configuring $BUILD"
 cmake -S "$SRC" -B "$BUILD" ${GEN_ARG:+"$GEN_ARG"} \
     -DCMAKE_BUILD_TYPE=Release \
+    -DARCH="${BELDEX_ARCH:-default}" \
     -DBUILD_STATIC_DEPS=ON \
     -DSTATIC=ON \
     -DBUILD_TESTS=OFF \
