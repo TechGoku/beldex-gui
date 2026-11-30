@@ -46,7 +46,11 @@ ColumnLayout {
                 compact: true
                 text: copied.running ? "Copied" : "Copy"
                 variant: copied.running ? "accent" : "ghost"
-                onClicked: { WalletManager.copyToClipboard(root.value); copied.restart() }
+                onClicked: {
+                    if (root.secret) WalletManager.copySecretToClipboard(root.value)
+                    else WalletManager.copyToClipboard(root.value)
+                    copied.restart()
+                }
                 Timer { id: copied; interval: 1400 }
             }
         }

@@ -136,7 +136,9 @@ void DaemonManager::setRunning(bool running)
 void DaemonManager::postRpc(const QString &address, const QString &method,
                             std::function<void(bool, const QJsonObject &)> done, int timeoutMs)
 {
-    QNetworkRequest req(QUrl(QStringLiteral("http://%1/json_rpc").arg(address)));
+    // "host:port" means plain HTTP; an address with a scheme (https://host:port) is used as given, like core does.
+    const QString base = address.contains(QLatin1String("://")) ? address : QStringLiteral("http://") + address;
+    QNetworkRequest req(QUrl(base + QStringLiteral("/json_rpc")));
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     req.setTransferTimeout(timeoutMs);
     const QByteArray body = QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", "0"}, {"method", method}}).toJson(QJsonDocument::Compact);

@@ -89,6 +89,8 @@ public:
     Q_INVOKABLE double estimateHeightForDate(int netType, const QString &isoDate) const;
     Q_INVOKABLE QVariantMap parseUri(const QString &uri) const;  // beldex:<addr>?tx_amount=…
     Q_INVOKABLE void copyToClipboard(const QString &text) const;
+    // Seeds and secret keys: kept out of clipboard history/sync and managers, and cleared after 60 s.
+    Q_INVOKABLE void copySecretToClipboard(const QString &text) const;
     Q_INVOKABLE bool saveTextFile(const QUrl &url, const QString &text) const;
     Q_INVOKABLE QString shortAddress(const QString &address, int keep = 8) const;
     // For display only: paths inside the home folder are shown as ~/…

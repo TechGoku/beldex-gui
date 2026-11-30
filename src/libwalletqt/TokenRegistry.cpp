@@ -12,6 +12,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QSaveFile>
+#include <QRegularExpression>
 #include <QStandardPaths>
 
 #include <algorithm>
@@ -34,6 +35,29 @@ TokenInfo fromJson(const QJsonObject &o)
     t.decimals = o.value("decimal_point").toInt();
     t.metaInfo = o.value("meta_info").toString();
     return t;
+}
+
+// A node (or anyone between us and it: the RPC is plain HTTP) can send anything. Keep only records that obey
+// the consensus rules (cryptonote_basic/token_descriptor.*): 64-hex id, ticker 1-14 ASCII letters/digits, name
+// 1-64 of letters, digits, space _ - ., at most 18 decimals. Out-of-range decimals would overflow the unit
+// arithmetic, and markup in a ticker would end up in the confirm dialogs.
+bool plausible(const TokenInfo &t)
+{
+    static const QRegularExpression id(QStringLiteral("^[0-9a-fA-F]{64}$"));
+    static const QRegularExpression ticker(QStringLiteral("^[A-Za-z0-9]{1,14}$"));
+    static const QRegularExpression name(QStringLiteral("^[A-Za-z0-9 _.\\-]{1,64}$"));
+    return id.match(t.tokenId).hasMatch() && ticker.match(t.ticker).hasMatch() && name.match(t.fullName).hasMatch()
+           && t.decimals >= 0 && t.decimals <= 18 && t.metaInfo.size() <= 4096;
+}
+
+// A get_token_info reply for `id`: plausible and about that token, not another one.
+bool acceptReply(const QJsonObject &r, const QString &id, TokenInfo *out)
+{
+    const TokenInfo t = fromJson(r);
+    if (!plausible(t) || t.tokenId.compare(id, Qt::CaseInsensitive) != 0)
+        return false;
+    *out = t;
+    return true;
 }
 
 QJsonObject toJson(const TokenInfo &t)
@@ -205,8 +229,8 @@ void TokenRegistry::pump()
                 return;
             --m_inFlight;
             ++m_done;
-            if (err.isEmpty() && r.contains("token_id"))
-                m_tokens.insert(id, fromJson(r));
+            if (TokenInfo t; err.isEmpty() && acceptReply(r, id, &t))
+                m_tokens.insert(id, t);
             else
                 ++m_failed;
             if (m_done % 60 == 0)
@@ -232,9 +256,10 @@ void TokenRegistry::refreshToken(const QString &tokenId)
     if (m_offline || m_node.isEmpty() || tokenId.isEmpty())
         return;
     rpc(QStringLiteral("get_token_info"), {{"token_id", tokenId}}, [this, tokenId](QJsonObject r, QString err) {
-        if (!err.isEmpty() || !r.contains("token_id"))
+        TokenInfo t;
+        if (!err.isEmpty() || !acceptReply(r, tokenId, &t))
             return;
-        m_tokens.insert(tokenId, fromJson(r));
+        m_tokens.insert(tokenId, t);
         save();
         emit changed();
         emit tokenUpdated(tokenId);
@@ -256,7 +281,7 @@ void TokenRegistry::loadCache()
     const QJsonObject doc = QJsonDocument::fromJson(f.readAll()).object();
     for (const auto &v : doc.value("tokens").toArray()) {
         const TokenInfo t = fromJson(v.toObject());
-        if (!t.tokenId.isEmpty())
+        if (plausible(t))  // a cache written by an older version may hold anything
             m_tokens.insert(t.tokenId, t);
     }
     m_updated = QDateTime::fromString(doc.value("updated").toString(), Qt::ISODate);

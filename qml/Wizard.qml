@@ -262,7 +262,7 @@ Item {
                     }
                 }
                 RowLayout {
-                    BdxButton { text: "Copy seed"; onClicked: { WalletManager.copyToClipboard(WalletManager.newWalletSeed); App.toast("Seed copied — clear your clipboard after saving it", "info") } }
+                    BdxButton { text: "Copy seed"; onClicked: { WalletManager.copySecretToClipboard(WalletManager.newWalletSeed); App.toast("Seed copied. The clipboard is cleared in 1 minute.", "info") } }
                     Item { Layout.fillWidth: true }
                     BdxButton {
                         text: "I've written it down"

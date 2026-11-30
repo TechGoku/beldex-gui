@@ -11,6 +11,8 @@
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QGuiApplication>
+#include <QMimeData>
+#include <QTimer>
 #include <QStandardPaths>
 #include <QUrl>
 #include <QUrlQuery>
@@ -380,6 +382,28 @@ void WalletManager::copyToClipboard(const QString &text) const
 {
     if (auto *cb = QGuiApplication::clipboard())
         cb->setText(text);
+}
+
+void WalletManager::copySecretToClipboard(const QString &text) const
+{
+    auto *cb = QGuiApplication::clipboard();
+    if (!cb)
+        return;
+    auto *mime = new QMimeData;
+    mime->setText(text);
+    // Windows: not in clipboard history (Win+V), not synced to the cloud, skipped by clipboard monitors.
+    const QByteArray zero(4, '\0');
+    mime->setData(QStringLiteral("application/x-qt-windows-mime;value=\"CanIncludeInClipboardHistory\""), zero);
+    mime->setData(QStringLiteral("application/x-qt-windows-mime;value=\"CanUploadToCloudClipboard\""), zero);
+    mime->setData(QStringLiteral("application/x-qt-windows-mime;value=\"ExcludeClipboardContentFromMonitorProcessing\""), zero);
+    // KDE Klipper and other Linux clipboard managers that honour it: don't keep this in their history.
+    mime->setData(QStringLiteral("x-kde-passwordManagerHint"), QByteArrayLiteral("secret"));
+    cb->setMimeData(mime);
+    // Clear it after a minute, unless something else was copied since.
+    QTimer::singleShot(60000, cb, [cb, text] {
+        if (cb->text() == text)
+            cb->clear();
+    });
 }
 
 bool WalletManager::saveTextFile(const QUrl &url, const QString &text) const

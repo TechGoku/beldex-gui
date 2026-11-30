@@ -28,6 +28,7 @@ inline QString formatAtomic(quint64 atomic, int maxDecimals = 4, bool group = tr
 // Privacy tokens choose their own decimals (0..18): 1234500 with 4 decimals -> "123.45".
 inline QString formatUnits(quint64 atomic, int decimals, int maxDecimals = 4, bool group = true)
 {
+    decimals = std::min(decimals, 18);  // consensus maximum; 10^19+ would overflow quint64
     if (decimals <= 0)
         return group ? QLocale(QLocale::English).toString(atomic) : QString::number(atomic);
     quint64 div = 1;
@@ -44,6 +45,8 @@ inline QString formatUnits(quint64 atomic, int decimals, int maxDecimals = 4, bo
 // "123.45" with 4 decimals -> 1234500. nullopt if malformed, too precise or above 2^64-1.
 inline std::optional<quint64> parseUnits(const QString &text, int decimals)
 {
+    if (decimals < 0 || decimals > 18)
+        return std::nullopt;
     static const QRegularExpression re(QStringLiteral("^(\\d*)(?:\\.(\\d*))?$"));
     const QString t = QString(text).remove(QLatin1Char(',')).trimmed();
     const auto m = re.match(t);

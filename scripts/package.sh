@@ -16,6 +16,8 @@ BUILD="${BUILD_DIR:-$ROOT/build-release}"
 DIST="$ROOT/dist"
 JOBS="${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu)}"
 APPIMAGETOOL_VERSION="1.9.1"
+APPIMAGETOOL_SHA256_X86_64="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+APPIMAGETOOL_SHA256_AARCH64="f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158"
 
 TARGET="${BELDEX_TARGET:-native}"
 case "$(uname -s)" in
@@ -70,8 +72,12 @@ linux)
     ln -sf io.beldex.WalletGui.png "$APPDIR/.DirIcon"
     TOOL_ARCH=$([ "$ARCH" = arm64 ] && echo aarch64 || echo x86_64)
     TOOL="$BUILD/appimagetool-$APPIMAGETOOL_VERSION-$TOOL_ARCH.AppImage"
-    if [ ! -x "$TOOL" ]; then
-        curl -fL -o "$TOOL" "https://github.com/AppImage/appimagetool/releases/download/$APPIMAGETOOL_VERSION/appimagetool-$TOOL_ARCH.AppImage"
+    # Pinned: the downloaded tool runs here, so it must be exactly the published 1.9.1 build.
+    TOOL_SHA256=$([ "$TOOL_ARCH" = aarch64 ] && echo "$APPIMAGETOOL_SHA256_AARCH64" || echo "$APPIMAGETOOL_SHA256_X86_64")
+    if [ ! -x "$TOOL" ] || ! echo "$TOOL_SHA256  $TOOL" | sha256sum -c --quiet - 2>/dev/null; then
+        curl -fL -o "$TOOL.part" "https://github.com/AppImage/appimagetool/releases/download/$APPIMAGETOOL_VERSION/appimagetool-$TOOL_ARCH.AppImage"
+        echo "$TOOL_SHA256  $TOOL.part" | sha256sum -c --quiet - || { echo "appimagetool checksum mismatch" >&2; rm -f "$TOOL.part"; exit 1; }
+        mv -f "$TOOL.part" "$TOOL"
         chmod +x "$TOOL"
     fi
     VERSION="$(sed -n 's/^project(beldex-gui VERSION \([0-9.]*\).*/\1/p' "$ROOT/CMakeLists.txt")"

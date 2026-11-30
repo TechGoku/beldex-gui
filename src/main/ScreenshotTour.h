@@ -13,6 +13,7 @@
 #include "libwalletqt/WalletManager.h"
 
 #include <QDateTime>
+#include <QFile>
 #include <QDir>
 #include <QJsonDocument>
 #include <QSet>
@@ -70,8 +71,7 @@ public:
             startDemoTokens();
             return;
         }
-        const QString walletDir = QDir(m_out).filePath(QStringLiteral("wallets"));
-        QDir(walletDir).removeRecursively();
+        const QString walletDir = tourWalletDir();
         const QString seed = QStringLiteral(
             "orbit cedar lantern meadow quartz falcon ember tundra violet anchor pixel harbor nectar "
             "summit willow cobalt radar saffron timber zephyr bamboo glacier onyx velvet orbit");
@@ -122,8 +122,7 @@ public:
     // the GUI reports while it syncs. Diagnoses "shows Synced but balance is wrong" reports.
     void startRestoreSync()
     {
-        const QString walletDir = QDir(m_out).filePath(QStringLiteral("wallets"));
-        QDir(walletDir).removeRecursively();
+        const QString walletDir = tourWalletDir();
         step(500, [this, walletDir] { setProp("wizardHold", true); m_mgr.createWallet(walletDir, QStringLiteral("orig"), QStringLiteral("x"), 0); });
         step(4000, [this, walletDir] {
             m_seed = m_mgr.newWalletSeed();
@@ -200,8 +199,7 @@ public:
     // the wallet must resume from H, not fast-forward to the tip. Then test rescan-from-height.
     void startResume()
     {
-        const QString walletDir = QDir(m_out).filePath(QStringLiteral("wallets"));
-        QDir(walletDir).removeRecursively();
+        const QString walletDir = tourWalletDir();
         const QString node = appSetting("mainnetNode").toString();
         step(500, [this, walletDir] { setProp("wizardHold", true); m_mgr.createWallet(walletDir, QStringLiteral("orig"), QStringLiteral("x"), 0); });
         step(5000, [this, walletDir] {
@@ -310,8 +308,7 @@ public:
     // BELDEX_GUI_TOUR=midscan: wallet actions and closing must not wait for a running scan to finish.
     void startMidScan()
     {
-        const QString walletDir = QDir(m_out).filePath(QStringLiteral("wallets"));
-        QDir(walletDir).removeRecursively();
+        const QString walletDir = tourWalletDir();
         const QString path = QDir(walletDir).filePath(QStringLiteral("restored/restored"));
         step(500, [this, walletDir] { setProp("wizardHold", true); m_mgr.createWallet(walletDir, QStringLiteral("orig"), QStringLiteral("x"), 0); });
         step(5000, [this, walletDir] {
@@ -372,8 +369,7 @@ public:
     // closing the app stops the node.
     void startLocalNode(int net)
     {
-        const QString walletDir = QDir(m_out).filePath(QStringLiteral("wallets"));
-        QDir(walletDir).removeRecursively();
+        const QString walletDir = tourWalletDir();
         const QString chainDir = QDir(m_out).filePath(QStringLiteral("chain"));
         setAppSetting("daemonDataDir", chainDir);
         setAppSetting(net == 1 ? "testnetNodeMode" : net == 2 ? "devnetNodeMode" : "mainnetNodeMode",
@@ -444,8 +440,7 @@ public:
     // through the testnet node, then switches back and forth and checks each side reopens with its own address.
     void startSwitch()
     {
-        const QString walletDir = QDir(m_out).filePath(QStringLiteral("wallets"));
-        QDir(walletDir).removeRecursively();
+        const QString walletDir = tourWalletDir();
         const int minutes = qEnvironmentVariableIntValue("BELDEX_GUI_TOUR_MINUTES") > 0 ? qEnvironmentVariableIntValue("BELDEX_GUI_TOUR_MINUTES") : 5;
         step(500, [this, walletDir] { m_mgr.createWallet(walletDir, QStringLiteral("acct"), QStringLiteral("x"), 0); });
         step(5000, [this] {
@@ -509,8 +504,7 @@ public:
     // send, sweep, register, mint, burn, update, owner lookup, history — then a mainnet wallet must show none.
     void startDemoTokens()
     {
-        const QString walletDir = QDir(m_out).filePath(QStringLiteral("wallets"));
-        QDir(walletDir).removeRecursively();
+        const QString walletDir = tourWalletDir();
         const QString seed = QStringLiteral(
             "orbit cedar lantern meadow quartz falcon ember tundra violet anchor pixel harbor nectar "
             "summit willow cobalt radar saffron timber zephyr bamboo glacier onyx velvet orbit");
@@ -660,8 +654,7 @@ public:
     // wallet each call must come back with core's error instead of a transaction.
     void startRealTokens()
     {
-        const QString walletDir = QDir(m_out).filePath(QStringLiteral("wallets"));
-        QDir(walletDir).removeRecursively();
+        const QString walletDir = tourWalletDir();
         const int minutes = qEnvironmentVariableIntValue("BELDEX_GUI_TOUR_MINUTES") > 0 ? qEnvironmentVariableIntValue("BELDEX_GUI_TOUR_MINUTES") : 15;
         step(500, [this, walletDir] { m_mgr.createWallet(walletDir, QStringLiteral("tok"), QStringLiteral("x"), 1); });
         step(5000, [this, minutes] {
@@ -731,8 +724,7 @@ public:
     // folder: it changes the testnet node setting.
     void startChainTokens()
     {
-        const QString walletDir = QDir(m_out).filePath(QStringLiteral("wallets"));
-        QDir(walletDir).removeRecursively();
+        const QString walletDir = tourWalletDir();
         const QString node = qEnvironmentVariable("BELDEX_GUI_TOUR_NODE", QStringLiteral("127.0.0.1:28081"));
         const QString seedA = qEnvironmentVariable("BELDEX_GUI_TOUR_SEED_A");
         const QString seedB = qEnvironmentVariable("BELDEX_GUI_TOUR_SEED_B");
@@ -1180,8 +1172,7 @@ public:
             startRestoreSync();
             return;
         }
-        const QString walletDir = QDir(m_out).filePath(QStringLiteral("wallets"));
-        QDir(walletDir).removeRecursively();
+        const QString walletDir = tourWalletDir();
         step(1500, [this] { shot("01-wizard"); });
         step(100, [this, walletDir] {
             setProp("wizardHold", true);
@@ -1274,6 +1265,21 @@ private:
     {
         if (auto *app = m_engine.singletonInstance<QObject *>("BeldexGui", "App"))
             app->setProperty(name, v);
+    }
+    // <shots>/wallets, emptied for a fresh run -- but only if this tour created it (marker file). Pointed at a
+    // folder that holds real wallets, the tour leaves it alone and uses a new folder next to it instead.
+    QString tourWalletDir() const
+    {
+        static const QString marker = QStringLiteral(".beldex-gui-tour");
+        QString dir = QDir(m_out).filePath(QStringLiteral("wallets"));
+        if (QFileInfo::exists(QDir(dir).filePath(marker)))
+            QDir(dir).removeRecursively();
+        else if (QFileInfo::exists(dir))
+            dir += QStringLiteral("-tour-") + QString::number(QDateTime::currentMSecsSinceEpoch());
+        QDir().mkpath(dir);
+        QFile f(QDir(dir).filePath(marker));
+        f.open(QIODevice::WriteOnly);
+        return dir;
     }
     void setWizardStep(const char *step)
     {

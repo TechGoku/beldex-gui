@@ -139,7 +139,10 @@ QtObject {
         const w = WalletManager.wallet
         if (!w) return
         nodeState = "remote"
-        w.connectToDaemon(address, settings.nodeUser, settings.nodePassword, settings.nodeTrusted)
+        // The login and "trusted" belong to the node the user configured. Auto mode may fall back to a public
+        // node: that one gets neither (its operator must not receive the credentials or be trusted).
+        const own = address === nodeFor(w.netType)
+        w.connectToDaemon(address, own ? settings.nodeUser : "", own ? settings.nodePassword : "", own && settings.nodeTrusted)
     }
 
     property Connections _daemonEvents: Connections {
@@ -170,7 +173,8 @@ QtObject {
             if (!w || app.nodeState !== "local-starting" || w.netType !== DaemonManager.netType)
                 return
             app.nodeState = "local"
-            w.connectToDaemon(rpcAddress, "", "", true)   // our own node: trusted
+            // Trusted only if this app started it: anything else listening on the port could be any process.
+            w.connectToDaemon(rpcAddress, "", "", DaemonManager.ownsProcess)
         }
         function onError(message) {
             if (app.usingLocalNode) {

@@ -171,6 +171,26 @@ entry (with the `beldex:` link type) and AppStream metadata. Windows gets icon a
 `.github/workflows/build.yml` builds, tests and packages all of these on GitHub Actions. Linux builds on Ubuntu 22.04
 (glibc 2.35), so the packages run on most current distributions. Pushing a `v*` tag publishes a release with every package.
 
+#### Windows: SmartScreen and Defender
+
+Windows trusts a program by its **Authenticode signature**. An unsigned installer gets the blue "Windows protected your
+PC" screen no matter what it contains, so the one real fix is a code-signing certificate. The build is ready for one:
+
+- **Signing:** set the repository secrets `WIN_SIGN_PFX_BASE64` (the PKCS#12 certificate, base64) and `WIN_SIGN_PASSWORD`.
+  CI then signs every `.exe` and `.dll` in the package (the wallet, `beldexd.exe`, Qt) and the installer itself, with SHA-256
+  and an RFC 3161 timestamp, and checks the signatures (`.github/sign-windows.sh`, `packaging/windows/sign.cmake`). Locally,
+  `BELDEX_WIN_SIGN=<program>` makes CPack call `<program> <file>` for each file. Certificates for new keys now live in
+  hardware or a cloud HSM (Azure Trusted Signing, SSL.com eSigner, DigiCert KeyLocker); point `BELDEX_WIN_SIGN` at that
+  provider's signing tool (for example `jsign`) instead of a `.pfx`.
+- **Reputation:** an OV certificate still shows the warning until downloads build reputation. EV certificates and Azure
+  Trusted Signing are trusted much sooner.
+- **Without a certificate**, the build still does what lowers heuristic scores: version information and the app icon on
+  the program and on the installer, an application manifest (`asInvoker`, Windows 10/11, no elevation), no packers or
+  obfuscation, and a pinned, reproducible toolchain.
+- **Defender false positives:** `beldexd.exe` contains Beldex's built-in miner, which some antivirus engines flag as
+  "CoinMiner" (Monero's daemon gets the same treatment). If that happens, submit the file as a false positive at
+  https://www.microsoft.com/wdsi/filesubmission. Signed files are cleared faster.
+
 ### Engine smoke test
 
 Runs against whichever engine is linked: create, reopen, wrong password, restore from seed, plus an optional node check.
@@ -262,7 +282,11 @@ automatically, and they should go upstream:
 
 ## Not done yet
 
-- Code signing: Windows Authenticode, macOS signing and notarization. Unsigned builds show OS warnings on first launch.
+- A code-signing certificate. Windows signing is wired into CI and waits for the certificate secrets (see
+  "Windows: SmartScreen and Defender"); macOS signing and notarization aren't set up yet.
+- Remote-node TLS is used only when the address starts with `https://`; the public nodes only serve plain HTTP.
+- Showing the seed, changing the password and signing a message wait on the wallet's worker thread from the GUI
+  thread; on a node that hangs mid-request they can freeze the window for a few seconds.
 - Opening `beldex:` links from the browser into the Send page. The link type is registered on Linux and macOS, but the
   app doesn't read the link yet.
 

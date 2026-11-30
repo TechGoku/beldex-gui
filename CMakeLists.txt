@@ -158,6 +158,8 @@ set(BELDEX_GUI_ICNS "${CMAKE_CURRENT_SOURCE_DIR}/packaging/icons/beldex-wallet.i
 
 if(WIN32)
     # Icon + version info shown by Explorer and the taskbar.
+    configure_file(packaging/windows/beldex-wallet-gui.manifest.in ${CMAKE_CURRENT_BINARY_DIR}/beldex-wallet-gui.manifest @ONLY)
+    set(BELDEX_GUI_MANIFEST "${CMAKE_CURRENT_BINARY_DIR}/beldex-wallet-gui.manifest")
     configure_file(packaging/windows/beldex-wallet-gui.rc.in ${CMAKE_CURRENT_BINARY_DIR}/beldex-wallet-gui.rc @ONLY)
     target_sources(beldex-wallet-gui PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/beldex-wallet-gui.rc)
 endif()
@@ -327,6 +329,23 @@ set(CPACK_NSIS_URL_INFO_ABOUT "https://beldex.io")
 set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
 set(CPACK_NSIS_CREATE_ICONS_EXTRA "CreateShortCut '$DESKTOP\\\\Beldex Wallet.lnk' '$INSTDIR\\\\bin\\\\beldex-wallet-gui.exe'")
 set(CPACK_NSIS_DELETE_ICONS_EXTRA "Delete '$DESKTOP\\\\Beldex Wallet.lnk'")
+set(CPACK_NSIS_MANIFEST_DPI_AWARE ON)
+set(CPACK_NSIS_BRANDING_TEXT "Beldex Wallet ${PROJECT_VERSION}")
+# Version information on the installer itself (Explorer › Properties › Details), like the app's .rc.
+set(CPACK_NSIS_DEFINES "
+VIProductVersion \"${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH}.0\"
+VIFileVersion \"${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH}.0\"
+VIAddVersionKey ProductName \"Beldex Wallet\"
+VIAddVersionKey CompanyName \"The Beldex Project\"
+VIAddVersionKey FileDescription \"Beldex Wallet installer\"
+VIAddVersionKey FileVersion \"${PROJECT_VERSION}\"
+VIAddVersionKey ProductVersion \"${PROJECT_VERSION}\"
+VIAddVersionKey LegalCopyright \"Copyright (c) 2026 The Beldex Project. BSD-3-Clause.\"")
+# Authenticode signing of the binaries and the installer when BELDEX_WIN_SIGN is set (see sign.cmake).
+if(WIN32)
+    set(CPACK_PRE_BUILD_SCRIPTS "${CMAKE_CURRENT_SOURCE_DIR}/packaging/windows/sign.cmake")
+    set(CPACK_POST_BUILD_SCRIPTS "${CMAKE_CURRENT_SOURCE_DIR}/packaging/windows/sign.cmake")
+endif()
 
 # macOS disk image
 set(CPACK_DMG_VOLUME_NAME "Beldex Wallet")

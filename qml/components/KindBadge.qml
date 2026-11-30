@@ -11,6 +11,7 @@ Rectangle {
     color: "transparent"
     border.color: Qt.rgba(tone.r, tone.g, tone.b, 0.45)
     Text {
+        textFormat: Text.PlainText  // chain/node data must never render as markup
         id: t
         anchors.centerIn: parent
         text: parent.pending ? "PENDING" : Theme.kindLabel(parent.kind)

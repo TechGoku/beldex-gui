@@ -79,6 +79,7 @@ BdxPage {
                         label: "Node address (host:port)"
                         text: App.nodeFor(page.w.netType)
                         placeholderText: page.w.netType === 1 ? "host:29091" : "host:19091"
+                        help: "Use https://host:port for a node that serves TLS. Login and \"trusted\" are only sent to this node, never to a public fallback."
                     }
                     RowLayout {
                         spacing: 12

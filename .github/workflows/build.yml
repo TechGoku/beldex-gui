@@ -14,6 +14,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Least privilege: jobs read the repository; only the release job asks for more.
+permissions:
+  contents: read
+
 env:
   QT_VERSION: 6.8.3
 
@@ -42,7 +46,7 @@ jobs:
 
       - name: Qt ${{ env.QT_VERSION }}
         run: |
-          pip3 install --user 'aqtinstall==3.*'
+          pip3 install --user 'aqtinstall==3.3.0'
           python3 -m aqt install-qt ${{ matrix.qt_host }} desktop $QT_VERSION ${{ matrix.qt_arch }} --outputdir $HOME/Qt
           echo "QT_DIR=$HOME/Qt/$QT_VERSION/${{ matrix.qt_dir }}" >> $GITHUB_ENV
 
@@ -104,7 +108,7 @@ jobs:
 
       - name: Qt ${{ env.QT_VERSION }}
         run: |
-          pip3 install --break-system-packages 'aqtinstall==3.*' || pip3 install 'aqtinstall==3.*'
+          pip3 install --break-system-packages 'aqtinstall==3.3.0' || pip3 install 'aqtinstall==3.3.0'
           python3 -m aqt install-qt mac desktop $QT_VERSION clang_64 --outputdir $HOME/Qt
           echo "QT_DIR=$HOME/Qt/$QT_VERSION/macos" >> $GITHUB_ENV
 
@@ -159,7 +163,7 @@ jobs:
 
       - name: Qt ${{ env.QT_VERSION }} (Windows target + Linux host tools)
         run: |
-          pip3 install --user --break-system-packages 'aqtinstall==3.*'
+          pip3 install --user --break-system-packages 'aqtinstall==3.3.0'
           python3 -m aqt install-qt linux desktop $QT_VERSION linux_gcc_64 --outputdir $HOME/Qt
           python3 -m aqt install-qt windows desktop $QT_VERSION win64_mingw --outputdir $HOME/Qt
           echo "QT_HOST_PATH=$HOME/Qt/$QT_VERSION/gcc_64" >> $GITHUB_ENV
@@ -174,8 +178,30 @@ jobs:
       - name: Build Beldex core for Windows (wallet library + beldexd.exe)
         run: ./scripts/build-beldex-core.sh 2>&1 | tee ci-core.log; exit ${PIPESTATUS[0]}
 
+      # Authenticode signing, only when the repository has the certificate secrets (WIN_SIGN_PFX_BASE64: the
+      # PKCS#12 file, base64; WIN_SIGN_PASSWORD). Unsigned builds still package; SmartScreen warns on them.
+      - name: Code signing setup (if a certificate is configured)
+        env:
+          PFX_B64: ${{ secrets.WIN_SIGN_PFX_BASE64 }}
+          PFX_PASS: ${{ secrets.WIN_SIGN_PASSWORD }}
+        run: |
+          if [ -z "$PFX_B64" ]; then echo "No signing certificate configured; packages stay unsigned."; exit 0; fi
+          sudo apt-get install -y osslsigncode
+          umask 077
+          printf '%s' "$PFX_B64" | base64 -d > "$RUNNER_TEMP/sign.pfx"
+          printf '%s' "$PFX_PASS" > "$RUNNER_TEMP/sign.pass"
+          echo "WIN_SIGN_PFX=$RUNNER_TEMP/sign.pfx" >> $GITHUB_ENV
+          echo "WIN_SIGN_PASSFILE=$RUNNER_TEMP/sign.pass" >> $GITHUB_ENV
+          echo "BELDEX_WIN_SIGN=$GITHUB_WORKSPACE/.github/sign-windows.sh" >> $GITHUB_ENV
+
       - name: Package (installer .exe, .zip)
         run: ./scripts/package.sh 2>&1 | tee ci-package.log; exit ${PIPESTATUS[0]}
+
+      - name: Check signatures (if signed)
+        if: env.BELDEX_WIN_SIGN != ''
+        run: |
+          for f in dist/*.exe; do osslsigncode verify -in "$f"; done
+          rm -f "$RUNNER_TEMP/sign.pfx" "$RUNNER_TEMP/sign.pass"
 
       - name: Tests under Wine (engine smoke as a Windows binary)
         run: |

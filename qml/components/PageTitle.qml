@@ -9,6 +9,8 @@ ColumnLayout {
     spacing: 10
 
     Text {
+
+        textFormat: Text.PlainText  // chain/node data must never render as markup
         id: t
         color: Theme.text
         font.family: Theme.display
