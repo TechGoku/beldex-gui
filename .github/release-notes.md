@@ -14,6 +14,15 @@ Native desktop wallet for **Beldex (BDX)**, built with Qt 6 / QML and Beldex cor
 
 Each package includes the wallet and `beldexd`, which the wallet can run as a local node. Verify your download against `SHA256SUMS.txt`.
 
+### New in 0.1.2
+
+- **About twice as fast to sync** from a remote node: the wallet downloads the next blocks in parallel (a 100,000-block mainnet restore went from 113 s to 81 s), and shows the time left while it syncs
+- **Privacy tokens tested on a private testnet** with real transactions: register, mint, send, burn, update, sweep and hand over ownership
+- Fixed a core wallet deadlock that could stop syncing right after sending a transaction
+- Security: token data from a node is checked against the chain's rules (a bad node could crash the app); your node login and "trusted" setting are never sent to a public fallback node; text from the chain is never shown as formatted text; copied seeds and keys stay out of clipboard history and are cleared after a minute; `https://` node addresses work
+- Windows: application manifest (no admin rights) and version details on the installer; signing is ready for a certificate
+- Clearer confirm buttons (Register, Mint, Burn, Stake …), a date field when restoring from keys, a warning when restoring from block 0, and layout fixes
+
 ### What's in it
 
 - Create, restore (seed or keys) and open wallets on mainnet, testnet and devnet
@@ -27,5 +36,5 @@ Each package includes the wallet and `beldexd`, which the wallet can run as a lo
 ### Please note
 
 - **Pre-release.** Sending, staking and BNS haven't been tested with real funds yet. Try them with small amounts or on testnet first.
-- **Unsigned builds.** On Windows, SmartScreen asks you to confirm ("More info" → "Run anyway"). On macOS, right-click the app → Open the first time.
+- **Unsigned builds.** On Windows, SmartScreen asks you to confirm ("More info" → "Run anyway"), and some antivirus programs may flag `beldexd.exe` because it contains Beldex's built-in miner. On macOS, right-click the app → Open the first time.
 - Built on Beldex core's `feature-privacy-token` branch, which is what the testnet (v22) runs; it isn't a Beldex core release yet. The first switch of a wallet to testnet downloads the testnet block list, which takes several minutes. Devnet can't start in current core.
