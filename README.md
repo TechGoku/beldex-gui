@@ -185,7 +185,7 @@ PC" screen no matter what it contains, so the one real fix is a code-signing cer
 - **Reputation:** an OV certificate still shows the warning until downloads build reputation. EV certificates and Azure
   Trusted Signing are trusted much sooner.
 - **Without a certificate**, the build still does what lowers heuristic scores: version information and the app icon on
-  the program and on the installer, an application manifest (`asInvoker`, Windows 10/11, no elevation), no packers or
+  the program, an application manifest (`asInvoker`, Windows 10/11, no elevation), no packers or
   obfuscation, and a pinned, reproducible toolchain.
 - **Defender false positives:** `beldexd.exe` contains Beldex's built-in miner, which some antivirus engines flag as
   "CoinMiner" (Monero's daemon gets the same treatment). If that happens, submit the file as a false positive at

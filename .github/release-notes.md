@@ -20,7 +20,7 @@ Each package includes the wallet and `beldexd`, which the wallet can run as a lo
 - **Privacy tokens tested on a private testnet** with real transactions: register, mint, send, burn, update, sweep and hand over ownership
 - Fixed a core wallet deadlock that could stop syncing right after sending a transaction
 - Security: token data from a node is checked against the chain's rules (a bad node could crash the app); your node login and "trusted" setting are never sent to a public fallback node; text from the chain is never shown as formatted text; copied seeds and keys stay out of clipboard history and are cleared after a minute; `https://` node addresses work
-- Windows: application manifest (no admin rights) and version details on the installer; signing is ready for a certificate
+- Windows: application manifest (runs without admin rights) and a DPI-aware installer; signing is ready for a certificate
 - Clearer confirm buttons (Register, Mint, Burn, Stake …), a date field when restoring from keys, a warning when restoring from block 0, and layout fixes
 
 ### What's in it

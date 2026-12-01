@@ -97,7 +97,12 @@ macos)
     ;;
 windows)
     # A failed installer build fails the packaging (it used to be skipped silently, like a missing makensis).
-    if command -v makensis >/dev/null; then pack NSIS; else echo "==> makensis not found; skipping installer"; fi
+    if command -v makensis >/dev/null; then
+        # On failure, show makensis's own log (CPack only says "Problem running NSIS command").
+        pack NSIS || { echo "==> NSIS failed; makensis log:"; tail -n 60 "$BUILD/cpack/_CPack_Packages/win64/NSIS/NSISOutput.log" 2>/dev/null; exit 1; }
+    else
+        echo "==> makensis not found; skipping installer"
+    fi
     pack ZIP
     ;;
 esac
