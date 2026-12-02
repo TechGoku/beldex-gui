@@ -14,7 +14,17 @@ Native desktop wallet for **Beldex (BDX)**, built with Qt 6 / QML and Beldex cor
 
 Each package includes the wallet and `beldexd`, which the wallet can run as a local node. Verify your download against `SHA256SUMS.txt`.
 
-### New in 0.1.2
+### New in 0.1.3
+
+- **Dark and light themes**: a more readable dark theme (clearer secondary text, visible borders) and a new light theme; Settings › Appearance switches Dark / Light / System
+- **Clearer Overview**: balance, unlocked, locked, staked and sync are separate cards with bold values and a colour bar each
+- **Local + remote node mode**: runs your own node and uses a remote node while it syncs, then switches to the local node by itself
+- **The local node no longer keeps running after the app closes**, even after a crash or forced close; leaving Local mode stops it, and picking a node mode applies it at once. Auto never starts a local node on its own
+- **No more freezes or long waits**: showing the seed and keys, changing the password and signing messages no longer freeze the window, and closing the wallet or switching nodes during a sync takes seconds instead of minutes
+- The Windows installer is back (0.1.2 shipped only the portable .zip)
+
+### Earlier: 0.1.2
+
 
 - **About twice as fast to sync** from a remote node: the wallet downloads the next blocks in parallel (a 100,000-block mainnet restore went from 113 s to 81 s), and shows the time left while it syncs
 - **Privacy tokens tested on a private testnet** with real transactions: register, mint, send, burn, update, sweep and hand over ownership
