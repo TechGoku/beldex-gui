@@ -330,7 +330,6 @@ set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
 set(CPACK_NSIS_CREATE_ICONS_EXTRA "CreateShortCut '$DESKTOP\\\\Beldex Wallet.lnk' '$INSTDIR\\\\bin\\\\beldex-wallet-gui.exe'")
 set(CPACK_NSIS_DELETE_ICONS_EXTRA "Delete '$DESKTOP\\\\Beldex Wallet.lnk'")
 set(CPACK_NSIS_MANIFEST_DPI_AWARE ON)
-set(CPACK_NSIS_BRANDING_TEXT "Beldex Wallet ${PROJECT_VERSION}")
 # Authenticode signing of the binaries and the installer when BELDEX_WIN_SIGN is set (see sign.cmake).
 if(WIN32)
     set(CPACK_PRE_BUILD_SCRIPTS "${CMAKE_CURRENT_SOURCE_DIR}/packaging/windows/sign.cmake")

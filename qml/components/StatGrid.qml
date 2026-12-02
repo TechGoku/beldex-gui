@@ -2,21 +2,20 @@ import QtQuick
 import QtQuick.Layouts
 import BeldexGui
 
-// Grid of StatTiles separated by 1px lines (the explorer's stats block).
+// Grid of StatTiles, as separate cards with a small gap between them.
 Rectangle {
     id: root
     property int columns: 4
     default property alias tiles: grid.data
-    color: Theme.border
-    implicitHeight: grid.implicitHeight + 2
-    implicitWidth: grid.implicitWidth + 2
+    color: "transparent"
+    implicitHeight: grid.implicitHeight
+    implicitWidth: grid.implicitWidth
 
     GridLayout {
         id: grid
         anchors.fill: parent
-        anchors.margins: 1
         columns: root.columns
-        columnSpacing: 1
-        rowSpacing: 1
+        columnSpacing: 12
+        rowSpacing: 12
     }
 }

@@ -21,7 +21,7 @@ ColumnLayout {
     Rectangle {
         Layout.fillWidth: true
         implicitHeight: Math.max(root.minHeight, area.implicitHeight + 4)
-        color: "#080808"
+        color: Theme.fieldBg
         border.width: 1
         border.color: root.error.length > 0 ? Theme.red : area.activeFocus ? Theme.green : Theme.borderStrong
         TextArea {

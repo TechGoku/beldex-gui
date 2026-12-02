@@ -249,7 +249,7 @@ Item {
                             required property int index
                             Layout.fillWidth: true
                             implicitHeight: 44
-                            color: "#080808"
+                            color: Theme.fieldBg
                             border.color: Theme.border
                             Row {
                                 anchors.verticalCenter: parent.verticalCenter
@@ -461,7 +461,7 @@ Item {
     Rectangle {
         anchors.fill: parent
         visible: WalletManager.busy
-        color: Qt.rgba(0, 0, 0, 0.6)
+        color: Theme.light ? Qt.rgba(0.1, 0.12, 0.11, 0.3) : Qt.rgba(0, 0, 0, 0.6)
         MouseArea { anchors.fill: parent }
         Mono { anchors.centerIn: parent; text: WalletManager.busyText; color: Theme.green; font.pixelSize: 14 }
     }

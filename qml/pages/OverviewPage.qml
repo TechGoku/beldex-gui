@@ -18,10 +18,10 @@ BdxPage {
     StatGrid {
         Layout.fillWidth: true
         columns: 4
-        StatTile { label: "Balance"; value: App.money(page.w.balance); unit: "BDX"; valueColor: Theme.green }
-        StatTile { label: "Unlocked"; value: App.money(page.w.unlockedBalance); unit: "BDX"; sub: "available to spend now" }
-        StatTile { label: "Locked"; value: App.money(page.w.lockedBalance); unit: "BDX"; sub: "staked or awaiting unlock" }
-        StatTile { label: "Staked"; value: App.money(page.w.stakedBalance); unit: "BDX"; sub: page.w.stakes.length + " master node stake" + (page.w.stakes.length === 1 ? "" : "s") }
+        StatTile { label: "Balance"; value: App.money(page.w.balance); unit: "BDX"; valueColor: Theme.green; accent: Theme.green; sub: "total in this account" }
+        StatTile { label: "Unlocked"; value: App.money(page.w.unlockedBalance); unit: "BDX"; sub: "available to spend now"; accent: Theme.text }
+        StatTile { label: "Locked"; value: App.money(page.w.lockedBalance); unit: "BDX"; sub: "staked or awaiting unlock"; valueColor: Theme.amber; accent: Theme.amber }
+        StatTile { label: "Staked"; value: App.money(page.w.stakedBalance); unit: "BDX"; valueColor: Theme.blue; accent: Theme.blue; sub: page.w.stakes.length + " master node stake" + (page.w.stakes.length === 1 ? "" : "s") }
         StatTile { label: "Wallet height"; value: App.fmtHeight(page.w.blockHeight) }
         StatTile {
             label: "Network height"
@@ -33,6 +33,7 @@ BdxPage {
             value: !page.w.connected ? "offline" : page.w.synchronized ? "100" : (page.w.syncProgress * 100).toFixed(1)
             unit: page.w.connected ? "%" : ""
             valueColor: !page.w.connected ? Theme.red : page.w.synchronized ? Theme.green : Theme.amber
+            accent: valueColor
             sub: page.w.synchronized ? "up to date" : !page.w.connected ? "check Settings › Node"
                  : page.w.syncSecondsLeft >= 0 ? App.fmtTimeLeft(page.w.syncSecondsLeft) : "scanning blocks…"
         }

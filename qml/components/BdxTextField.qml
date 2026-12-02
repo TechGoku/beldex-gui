@@ -29,7 +29,7 @@ ColumnLayout {
     Rectangle {
         Layout.fillWidth: true
         implicitHeight: Theme.controlHeight
-        color: "#080808"
+        color: Theme.fieldBg
         border.width: 1
         border.color: root.error.length > 0 ? Theme.red : field.activeFocus ? Theme.green : Theme.borderStrong
 

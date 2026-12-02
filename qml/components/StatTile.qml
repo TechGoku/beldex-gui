@@ -2,7 +2,8 @@ import QtQuick
 import QtQuick.Layouts
 import BeldexGui
 
-// LABEL / big mono value / small unit / optional sub-line. Same as the explorer's stat cells.
+// One stat card: LABEL / big bold value + unit / optional sub-line. A coloured bar on the left (accent)
+// tells the cards apart at a glance; without an accent the card is neutral.
 Rectangle {
     id: root
     property string label
@@ -10,31 +11,52 @@ Rectangle {
     property string unit
     property string sub
     property color valueColor: Theme.text
+    property color accent: "transparent"
     property bool loading: false
 
-    color: Theme.panel
+    color: Theme.tile
+    border.width: 1
+    border.color: Theme.border
+    radius: 2
     Layout.fillWidth: true
     Layout.fillHeight: true
     Layout.preferredWidth: 100
-    implicitHeight: col.implicitHeight + 44
+    implicitHeight: col.implicitHeight + 40
+
+    Rectangle {
+        visible: root.accent.a > 0
+        width: 3
+        anchors.left: parent.left
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.margins: 1
+        color: root.accent
+    }
 
     ColumnLayout {
         id: col
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.margins: 16
-        anchors.topMargin: 22
-        spacing: 10
+        anchors.leftMargin: 18
+        anchors.rightMargin: 16
+        anchors.topMargin: 18
+        spacing: 8
 
-        Caption { text: root.label; Layout.fillWidth: true }
+        Caption {
+            text: root.label
+            color: Theme.textDim
+            font.pixelSize: 11
+            font.bold: true
+            Layout.fillWidth: true
+        }
         RowLayout {
             spacing: 6
             Layout.fillWidth: true
             Mono {
                 text: root.loading ? "—" : root.value
                 color: root.valueColor
-                font.pixelSize: Theme.fontValue
+                font.pixelSize: 24
                 font.bold: true
                 elide: Text.ElideRight
                 Layout.maximumWidth: col.width - unitText.width - 6
@@ -44,14 +66,15 @@ Rectangle {
                 text: root.unit
                 visible: text.length > 0
                 color: Theme.textDim
-                font.pixelSize: 11
+                font.pixelSize: 12
+                font.bold: true
                 Layout.alignment: Qt.AlignBaseline
             }
         }
         Mono {
             text: root.sub
             visible: text.length > 0
-            color: Theme.textDim
+            color: Theme.textFaint
             font.pixelSize: 11
             Layout.fillWidth: true
             wrapMode: Text.WordWrap

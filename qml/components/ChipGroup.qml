@@ -20,7 +20,7 @@ RowLayout {
             readonly property bool active: root.current === value
             implicitHeight: 32
             implicitWidth: txt.implicitWidth + 28
-            color: active ? Theme.greenDim : ma.containsMouse ? "#121212" : "transparent"
+            color: active ? Theme.greenDim : ma.containsMouse ? Theme.hover : "transparent"
             border.width: 1
             border.color: active ? Theme.green : Theme.borderStrong
             // collapse double borders between neighbours

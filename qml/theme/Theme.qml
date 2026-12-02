@@ -3,29 +3,51 @@ import QtQuick
 
 // Design tokens taken from explorer.beldex.io (static/style.css :root).
 QtObject {
+    // Colour scheme: "dark" (default), "light", or "system" (follows the OS). The app sets `mode` from
+    // Settings › Appearance; --theme=dark|light on the command line overrides it (screenshot tours).
+    property string mode: "dark"
+    readonly property string forced: {
+        for (const a of Qt.application.arguments)
+            if (a.startsWith("--theme="))
+                return a.slice(8)
+        return ""
+    }
+    readonly property bool light: {
+        const m = forced.length ? forced : mode
+        return m === "light" || (m === "system" && Qt.styleHints.colorScheme === Qt.ColorScheme.Light)
+    }
+    function pick(dark, lightValue) { return light ? lightValue : dark }
+
     // surfaces
-    readonly property color bg: "#0a0a0a"
-    readonly property color panel: "#0d0d0d"
-    readonly property color header: "#050505"
-    readonly property color row: "#242424"          // table header row / hovered row
-    readonly property color rowHover: "#151515"
-    readonly property color border: "#1e1e1e"
-    readonly property color borderStrong: "#2c2c2c"
+    readonly property color bg: pick("#0a0a0a", "#f4f6f5")
+    readonly property color panel: pick("#121212", "#ffffff")
+    readonly property color header: pick("#050505", "#ffffff")
+    readonly property color row: pick("#1d1d1d", "#eef1ef")          // table header row
+    readonly property color rowHover: pick("#1a1a1a", "#f1f6f2")
+    readonly property color border: pick("#2a2a2a", "#dde2df")
+    readonly property color borderStrong: pick("#3c3c3c", "#c3cbc6")
+    readonly property color fieldBg: pick("#070707", "#ffffff")       // inputs, seed words
+    readonly property color hover: pick("#1a1a1a", "#eaf0ec")         // ghost button / nav hover
+    readonly property color tile: pick("#151515", "#ffffff")          // stat cards
+    readonly property real dotOpacity: light ? 0.0 : 0.8               // explorer dot grid
 
     // text
-    readonly property color text: "#f2f2f2"
-    readonly property color textDim: "#8f8f8f"
-    readonly property color textFaint: "#5c5c5c"
+    readonly property color text: pick("#f5f5f5", "#111513")
+    readonly property color textDim: pick("#b4b4b4", "#4a524e")
+    readonly property color textFaint: pick("#8a8a8a", "#6b746f")
 
     // accents
-    readonly property color green: "#00d959"
-    readonly property color greenNav: "#00c853"
-    readonly property color greenDim: Qt.rgba(0, 217 / 255, 89 / 255, 0.12)
-    readonly property color red: "#ff4d5b"
-    readonly property color amber: "#ffb020"
-    readonly property color blue: "#2f7dff"
-    readonly property color controlBg: "#ffffff"
-    readonly property color controlFg: "#000000"
+    readonly property color green: pick("#00d959", "#00873a")
+    readonly property color greenNav: pick("#00c853", "#007a35")
+    readonly property color greenDim: light ? Qt.rgba(0, 135 / 255, 58 / 255, 0.10) : Qt.rgba(0, 217 / 255, 89 / 255, 0.12)
+    readonly property color red: pick("#ff5c69", "#c9283a")
+    readonly property color amber: pick("#ffb84a", "#a86100")
+    readonly property color blue: pick("#5b9bff", "#1f5fd1")
+    readonly property color controlBg: pick("#ffffff", "#111513")      // primary button
+    readonly property color controlFg: pick("#000000", "#ffffff")
+    readonly property color controlHover: pick("#ececec", "#2a302d")
+    readonly property color controlDown: pick("#d9d9d9", "#3a413d")
+    readonly property color demoBanner: pick("#1d1400", "#fff3d6")
 
     // type
     readonly property string display: "Michroma"

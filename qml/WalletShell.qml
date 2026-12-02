@@ -74,7 +74,7 @@ ColumnLayout {
             Rectangle {
                 implicitHeight: 24
                 implicitWidth: netText.implicitWidth + 22
-                color: netMouse.containsMouse ? "#121212" : "transparent"
+                color: netMouse.containsMouse ? Theme.hover : "transparent"
                 border.color: shell.wallet.netType === 0 ? Theme.green : Theme.amber
                 MouseArea {
                     id: netMouse
@@ -101,7 +101,7 @@ ColumnLayout {
     Rectangle {
         Layout.fillWidth: true
         implicitHeight: 68
-        color: Qt.rgba(0.02, 0.02, 0.02, 0.92)
+        color: Qt.rgba(Theme.header.r, Theme.header.g, Theme.header.b, 0.92)
         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
 
         RowLayout {
@@ -136,7 +136,7 @@ ColumnLayout {
                     readonly property bool active: App.page === modelData.id
                     implicitHeight: 34
                     implicitWidth: navText.implicitWidth + (shell.width > 1400 ? 28 : 16)
-                    color: active ? Theme.greenDim : navMouse.containsMouse ? "#101010" : "transparent"
+                    color: active ? Theme.greenDim : navMouse.containsMouse ? Theme.hover : "transparent"
                     border.width: active ? 1 : 0
                     border.color: Theme.borderStrong
                     Text {

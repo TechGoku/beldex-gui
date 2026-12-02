@@ -19,7 +19,7 @@ Popup {
     padding: 0
     closePolicy: Popup.CloseOnEscape
 
-    Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.72) }
+    Overlay.modal: Rectangle { color: Theme.light ? Qt.rgba(0.1, 0.12, 0.11, 0.35) : Qt.rgba(0, 0, 0, 0.72) }
 
     enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 110 } }
     exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 90 } }

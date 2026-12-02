@@ -290,6 +290,21 @@ BdxPage {
             }
 
             Panel {
+                title: "Appearance"
+                Layout.fillWidth: true
+                ChipGroup {
+                    current: App.settings.theme
+                    model: [{ value: "dark", label: "Dark" }, { value: "light", label: "Light" }, { value: "system", label: "System" }]
+                    onPicked: v => App.settings.theme = v
+                }
+                Mono {
+                    text: "System follows your computer's light or dark setting."
+                    color: Theme.textFaint
+                    font.pixelSize: 11
+                }
+            }
+
+            Panel {
                 title: "About"
                 Layout.fillWidth: true
                 KeyValue { key: "Version"; keyWidth: 170; value: "beldex-gui " + WalletManager.version }

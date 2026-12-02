@@ -19,7 +19,7 @@ ColumnLayout {
     Rectangle {
         Layout.fillWidth: true
         implicitHeight: Math.max(Theme.controlHeight, valueText.implicitHeight + 22)
-        color: "#080808"
+        color: Theme.fieldBg
         border.color: Theme.borderStrong
         RowLayout {
             anchors.fill: parent

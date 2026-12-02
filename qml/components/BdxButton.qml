@@ -37,9 +37,9 @@ Button {
 
     background: Rectangle {
         color: control.variant === "primary"
-               ? (!control.enabled ? Theme.borderStrong : control.down ? "#d9d9d9" : control.hovered ? "#ececec" : Theme.controlBg)
+               ? (!control.enabled ? Theme.borderStrong : control.down ? Theme.controlDown : control.hovered ? Theme.controlHover : Theme.controlBg)
                : control.variant === "accent" && (control.hovered || control.checked) ? Theme.greenDim
-               : control.hovered ? "#121212" : "transparent"
+               : control.hovered ? Theme.hover : "transparent"
         border.width: control.variant === "primary" ? 0 : 1
         border.color: control.variant === "accent" ? (control.enabled ? Theme.green : Theme.borderStrong)
                     : control.variant === "danger" ? (control.enabled ? Theme.red : Theme.borderStrong)

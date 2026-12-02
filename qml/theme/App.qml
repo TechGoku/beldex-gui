@@ -26,6 +26,9 @@ QtObject {
     function showTx(tx) { txDetailsRequested(tx) }
 
     // --- settings --------------------------------------------------------------------------------
+    // Appearance: Theme follows the saved choice.
+    property Binding _themeBinding: Binding { target: Theme; property: "mode"; value: app.settings.theme }
+
     property Settings settings: Settings {
         category: "beldex-gui"
         property string walletDir: ""
@@ -46,6 +49,7 @@ QtObject {
         property string nodePassword: ""
         property bool nodeTrusted: false
         property bool hideBalance: false
+        property string theme: "dark"            // "dark" | "light" | "system"
     }
 
     readonly property string walletDir: settings.walletDir.length > 0 ? settings.walletDir : WalletManager.defaultWalletDir

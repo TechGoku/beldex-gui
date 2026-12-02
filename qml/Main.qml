@@ -26,7 +26,7 @@ ApplicationWindow {
             visible: WalletManager.isDemo
             Layout.fillWidth: true
             implicitHeight: 28
-            color: "#1d1400"
+            color: Theme.demoBanner
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.amber }
             Mono {
                 anchors.centerIn: parent
@@ -118,7 +118,7 @@ ApplicationWindow {
         anchors.fill: parent
         visible: window.quitting
         z: 200
-        color: Qt.rgba(0.02, 0.02, 0.02, 0.94)
+        color: Qt.rgba(Theme.bg.r, Theme.bg.g, Theme.bg.b, 0.94)
         MouseArea { anchors.fill: parent }   // swallow input while shutting down
         Column {
             anchors.centerIn: parent

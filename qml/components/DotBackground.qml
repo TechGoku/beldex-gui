@@ -9,5 +9,7 @@ Rectangle {
         source: "qrc:/qt/qml/BeldexGui/images/dot-tile.png"
         fillMode: Image.Tile
         smooth: false
+        opacity: Theme.dotOpacity
+        visible: opacity > 0
     }
 }
