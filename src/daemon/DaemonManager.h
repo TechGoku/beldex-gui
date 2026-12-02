@@ -48,7 +48,8 @@ public:
 
     bool running() const { return m_running; }
     bool starting() const { return m_starting; }
-    bool ownsProcess() const { return m_proc && m_proc->state() != QProcess::NotRunning; }
+    // We launched it: in this run, or in an earlier one that ended without stopping it (see the pid file).
+    bool ownsProcess() const { return (m_proc && m_proc->state() != QProcess::NotRunning) || m_adopted; }
     int netType() const { return m_net; }
     QString rpcAddress() const;
     double height() const { return double(m_height); }
@@ -95,12 +96,19 @@ private:
     QString findBinary() const;
     QString lastLogError() const;
     static QString netName(int net);
+    QString pidFile(int net) const;          // pid of the beldexd this app started for `net`
+    bool startedByUs(int net) const;          // that pid file names a process that is still alive
+    void tieToApp(QProcess *proc);            // the node must not outlive the app (Windows job object)
 
     QNetworkAccessManager *m_net_ = nullptr;
     QPointer<QProcess> m_proc;
     QTimer m_poll;
     int m_net = 0;
     bool m_running = false, m_starting = false, m_announced = false;
+    bool m_adopted = false;   // a node this app started in an earlier run is answering; stop it like our own
+#ifdef Q_OS_WIN
+    void *m_job = nullptr;    // job object that kills beldexd if the app dies
+#endif
     quint64 m_height = 0, m_target = 0;
     int m_peers = 0;
     QString m_error, m_binary, m_dataDir;

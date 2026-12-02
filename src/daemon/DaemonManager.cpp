@@ -16,6 +16,14 @@
 
 #include <algorithm>
 
+#if defined(Q_OS_UNIX)
+#include <csignal>
+#include <unistd.h>
+#endif
+#if defined(Q_OS_LINUX)
+#include <sys/prctl.h>
+#endif
+
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
 #define NOMINMAX  // keep std::max / std::clamp usable
@@ -200,8 +208,13 @@ void DaemonManager::start(int net, const QString &dataDir, const QStringList &ex
                 emit error(m_error);
                 return;
             }
+            // Ours from an earlier run (the app was killed before it could stop it): stop it on exit again.
+            m_adopted = startedByUs(net);
+            if (m_adopted)
+                qInfo("daemon: beldexd from an earlier run is still running; the app will stop it on exit");
             m_poll.start();
             poll();
+            emit stateChanged();
             return;
         }
         if (!binaryFound()) {
@@ -230,7 +243,18 @@ void DaemonManager::start(int net, const QString &dataDir, const QStringList &ex
         proc->setArguments(args);
         proc->setStandardOutputFile(QProcess::nullDevice());   // everything goes to --log-file
         proc->setStandardErrorFile(QProcess::nullDevice());
-        connect(proc, &QProcess::finished, this, [this, proc](int code, QProcess::ExitStatus) {
+#if defined(Q_OS_LINUX)
+        // If the app dies (crash, force quit), the kernel sends beldexd SIGTERM, which it handles by saving and exiting.
+        proc->setChildProcessModifier([] { ::prctl(PR_SET_PDEATHSIG, SIGTERM); });
+#endif
+        connect(proc, &QProcess::started, this, [this, proc, net] {
+            tieToApp(proc);
+            QFile f(pidFile(net));
+            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                f.write(QByteArray::number(proc->processId()));
+        });
+        connect(proc, &QProcess::finished, this, [this, proc, net](int code, QProcess::ExitStatus) {
+            QFile::remove(pidFile(net));
             const bool expected = proc->property("stopping").toBool();
             proc->deleteLater();
             m_poll.stop();
@@ -258,6 +282,60 @@ void DaemonManager::start(int net, const QString &dataDir, const QStringList &ex
         m_poll.start();
         emit stateChanged();
     });
+}
+
+QString DaemonManager::pidFile(int net) const
+{
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QDir().mkpath(dir);
+    return QDir(dir).filePath(QStringLiteral("beldexd-%1.pid").arg(netName(net)));
+}
+
+bool DaemonManager::startedByUs(int net) const
+{
+    QFile f(pidFile(net));
+    if (!f.open(QIODevice::ReadOnly))
+        return false;
+    bool ok = false;
+    const qint64 pid = f.readAll().trimmed().toLongLong(&ok);
+    if (!ok || pid <= 0)
+        return false;
+#if defined(Q_OS_WIN)
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, DWORD(pid));
+    if (!h)
+        return false;
+    DWORD code = 0;
+    const bool alive = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
+    CloseHandle(h);
+    return alive;
+#else
+    return ::kill(pid_t(pid), 0) == 0;
+#endif
+}
+
+void DaemonManager::tieToApp(QProcess *proc)
+{
+#if defined(Q_OS_WIN)
+    // A job object closed with the app (however it ends) kills the processes in it. A normal quit stops
+    // beldexd cleanly first (stop RPC), so this only matters after a crash or a forced close.
+    if (!m_job) {
+        m_job = CreateJobObjectW(nullptr, nullptr);
+        if (m_job) {
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(m_job, JobObjectExtendedLimitInformation, &info, sizeof info);
+        }
+    }
+    if (m_job) {
+        HANDLE h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, DWORD(proc->processId()));
+        if (h) {
+            AssignProcessToJobObject(m_job, h);
+            CloseHandle(h);
+        }
+    }
+#else
+    Q_UNUSED(proc);  // Linux: PR_SET_PDEATHSIG in the child; macOS: the pid file covers the next launch
+#endif
 }
 
 // First real error beldexd wrote to its log in this run (fields are tab-separated: time, thread, level,
@@ -326,6 +404,11 @@ void DaemonManager::stop()
             if (p && p->state() != QProcess::NotRunning)
                 p->kill();
         });
+    } else if (m_adopted) {
+        // Not our child process, so the stop RPC is the way to end it.
+        postRpc(rpcAddress(), QStringLiteral("stop_daemon"), [](bool, const QJsonObject &) {}, 5000);
+        QFile::remove(pidFile(m_net));
+        m_adopted = false;
     }
     m_starting = false;
     setRunning(false);
@@ -335,11 +418,20 @@ void DaemonManager::stop()
 void DaemonManager::shutdown(int ms)
 {
     m_poll.stop();
+    if (m_adopted && !(m_proc && m_proc->state() != QProcess::NotRunning)) {
+        QEventLoop loop;
+        postRpc(rpcAddress(), QStringLiteral("stop_daemon"), [&loop](bool, const QJsonObject &) { loop.quit(); }, 3000);
+        QTimer::singleShot(4000, &loop, &QEventLoop::quit);  // never wait on the reply longer than its timeout
+        loop.exec();
+        QFile::remove(pidFile(m_net));
+        m_adopted = false;
+    }
     if (m_proc && m_proc->state() != QProcess::NotRunning) {
         m_proc->setProperty("stopping", true);
         // Same order as stop(), synchronously: RPC stop, then terminate, then kill.
         QEventLoop loop;
         postRpc(rpcAddress(), QStringLiteral("stop_daemon"), [&loop](bool, const QJsonObject &) { loop.quit(); }, 3000);
+        QTimer::singleShot(4000, &loop, &QEventLoop::quit);  // never wait on the reply longer than its timeout
         loop.exec();
         if (!m_proc->waitForFinished(std::max(1000, ms / 2))) {
             m_proc->terminate();

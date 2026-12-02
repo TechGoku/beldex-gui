@@ -1,6 +1,10 @@
 // Copyright (c) 2026, The Beldex Project
 // SPDX-License-Identifier: BSD-3-Clause
 #include "daemon/DaemonManager.h"
+
+#include <QElapsedTimer>
+#include <chrono>
+#include <thread>
 #include "libwalletqt/WalletManager.h"
 #include "qt/QRCodeImageProvider.h"
 #include "ScreenshotTour.h"
@@ -47,8 +51,15 @@ int main(int argc, char *argv[])
         tour->start();
     }
     const int rc = app.exec();
+    QElapsedTimer exitClock;
+    exitClock.start();
+    // Debug aid: with BELDEX_GUI_TOUR_ABORT_ON_STALL, abort if closing takes over a minute (run under gdb).
+    if (qEnvironmentVariableIsSet("BELDEX_GUI_TOUR_ABORT_ON_STALL"))
+        std::thread([] { std::this_thread::sleep_for(std::chrono::seconds(60)); qWarning("exit: close stuck for 60 s"); std::abort(); }).detach();
     manager.closeWallet();          // normally already done by Main.qml's shutdown screen
     manager.waitForClose();
+    qInfo("exit: wallet closed after %lld ms", exitClock.elapsed());
     daemonManager.shutdown(30000);  // stop a local node we started (it saves its chain on SIGTERM)
+    qInfo("exit: local node handled after %lld ms", exitClock.elapsed());
     return rc;
 }

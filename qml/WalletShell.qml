@@ -58,11 +58,13 @@ ColumnLayout {
                     text: App.nodeState === "probing" ? "Finding a node…"
                         : App.usingLocalNode && !DaemonManager.synchronized ? DaemonManager.statusText
                         : shell.wallet.connectionStatus === 2 ? "Node version mismatch"
-                        : !shell.wallet.connected && App.nodeModeFor(shell.wallet.netType) !== "remote" && DaemonManager.lastError.length > 0
+                        : !shell.wallet.connected && (App.nodeModeFor(shell.wallet.netType) === "local" || App.nodeModeFor(shell.wallet.netType) === "hybrid") && DaemonManager.lastError.length > 0
                           ? "Local node: " + DaemonManager.lastError
                         : !shell.wallet.connected ? (shell.wallet.busy ? shell.wallet.busyText
                                                    : "Disconnected" + (App.nodeFor(shell.wallet.netType).length ? " · " + App.nodeFor(shell.wallet.netType) : ""))
                         : shell.wallet.synchronized ? "Synced · " + (App.usingLocalNode ? "local node" : shell.wallet.daemonAddress)
+                          + (App.nodeModeFor(shell.wallet.netType) === "hybrid" && !App.usingLocalNode && DaemonManager.running
+                             ? " · local node " + (DaemonManager.syncProgress * 100).toFixed(0) + "%" : "")
                         : "Syncing " + (shell.wallet.syncProgress * 100).toFixed(1) + "% · " + App.fmtHeight(shell.wallet.blockHeight) + " / " + App.fmtHeight(shell.wallet.daemonHeight)
                           + (shell.wallet.syncSecondsLeft >= 0 ? " · " + App.fmtTimeLeft(shell.wallet.syncSecondsLeft) : "")
                 }

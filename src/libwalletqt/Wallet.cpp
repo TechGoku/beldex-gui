@@ -149,9 +149,19 @@ void Wallet::beginRelease()
 }
 
 // Any thread (WalletManager runs it off the GUI thread): wait for queued jobs, hand the wallet back.
+static bool stopScanUntilIdle(IWallet &w, qint64 maxMs);
+
 std::unique_ptr<IWallet> Wallet::finishRelease()
 {
-    m_worker.waitForDone();
+    // Queued jobs (and closing) wait on the scan's lock, and a queued job may start the scan again (a
+    // reconnect does), so keep stopping it until the jobs are done, then make sure it has ended.
+    while (!m_worker.waitForDone(100))
+        if (m_w) {
+            m_w->pauseRefresh();
+            m_w->stopScan();
+        }
+    if (m_w)
+        stopScanUntilIdle(*m_w, 60000);
     if (m_w)
         m_w->setListener(nullptr);
     return std::move(m_w);
@@ -165,15 +175,28 @@ std::unique_ptr<IWallet> Wallet::finishRelease()
 // call into the wallet goes through guarded(): it returns a default value plus the error text.
 template <typename R> using Guarded = std::pair<R, QString>;
 
+// Stop a running scan and wait (up to maxMs) until it has really ended. One stop request is not enough:
+// a scan that is just starting sets core's run flag again and would carry on (minutes, on a restore).
+static bool stopScanUntilIdle(IWallet &w, qint64 maxMs)
+{
+    QElapsedTimer t;
+    t.start();
+    w.pauseRefresh();
+    while (w.isRefreshing()) {  // try-lock with a short wait
+        w.stopScan();
+        if (t.elapsed() > maxMs)
+            return false;
+    }
+    return true;
+}
+
 // Core holds its refresh lock for a whole scan, so a wallet call made during a scan waits for the scan to
 // end. For things the user asked for, pause the scan, do the call, and resume it.
 template <typename R, typename F> static R withScanPaused(F &work, IWallet &w)
 {
     const bool scanning = w.isRefreshing();
-    if (scanning) {
-        w.pauseRefresh();
-        w.stopScan();
-    }
+    if (scanning)
+        stopScanUntilIdle(w, 20000);
     struct Resume {
         IWallet &w;
         bool on;
@@ -599,6 +622,36 @@ void Wallet::store()
 // At most one reload of each kind is queued or running. Requests that arrive meanwhile set a dirty flag
 // and trigger exactly one more run. Without this, scan progress events (many per second during a long
 // restore) queued thousands of reloads; their QFutureWatchers piled up and made shutdown take minutes.
+// A background reload on the wallet's single worker. Started while no scan ran, it can still meet one that
+// began in the meantime: core's lock would then hold the worker (and every user action queued behind it)
+// until the scan ends, minutes on a restore. So it steps aside and runs again when the scan is over.
+template <typename R>
+void Wallet::runReload(Reload r, std::function<R(IWallet &)> work, std::function<void(R)> apply)
+{
+    struct Res {
+        bool deferred = false;
+        R value{};
+    };
+    run<Res>(QString(),
+             [work = std::move(work)](IWallet &w) {
+                 Res x;
+                 if (w.isRefreshing())
+                     x.deferred = true;
+                 else
+                     x.value = work(w);
+                 return x;
+             },
+             [this, r, apply = std::move(apply)](Res x) {
+                 endReload(r);
+                 if (x.deferred) {
+                     m_reloadDirty |= 1 << int(r);
+                     m_scanning = true;  // flushDeferredReloads runs when the poll sees the scan end
+                     return;
+                 }
+                 apply(std::move(x.value));
+             });
+}
+
 bool Wallet::beginReload(Reload r)
 {
     const int bit = 1 << int(r);
@@ -657,7 +710,7 @@ void Wallet::reloadBalances()
     };
     const bool tokens = tokensEnabled();
     const quint32 acct = quint32(m_account);
-    run<B>(QString(),
+    runReload<B>(Reload::Balances,
            [tokens, acct](IWallet &w) {
                B b{w.accounts(), {}};
                if (tokens)
@@ -665,7 +718,6 @@ void Wallet::reloadBalances()
                return b;
            },
            [this, tokens](B b) {
-               endReload(Reload::Balances);
                applyAccounts(b.accounts);
                if (tokens && !b.accounts.empty())
                    applyTokenBalances(b.tokens);
@@ -704,9 +756,8 @@ void Wallet::reloadHistory()
 {
     if (!beginReload(Reload::History))
         return;
-    run<std::vector<TxRecord>>(QString(), [](IWallet &w) { return w.history(); },
+    runReload<std::vector<TxRecord>>(Reload::History, [](IWallet &w) { return w.history(); },
                                [this](std::vector<TxRecord> txs) {
-                                   endReload(Reload::History);
                                    applyHistory(std::move(txs));
                                });
 }
@@ -754,9 +805,8 @@ void Wallet::reloadSubaddresses()
     if (!beginReload(Reload::Subaddresses))
         return;
     const quint32 acct = quint32(m_account);
-    run<std::vector<SubaddressRecord>>(QString(), [acct](IWallet &w) { return w.subaddresses(acct); },
+    runReload<std::vector<SubaddressRecord>>(Reload::Subaddresses, [acct](IWallet &w) { return w.subaddresses(acct); },
                                        [this](std::vector<SubaddressRecord> subs) {
-                                           endReload(Reload::Subaddresses);
                                            applySubaddresses(subs);
                                        });
 }
@@ -776,9 +826,8 @@ void Wallet::reloadAddressBook()
 {
     if (!beginReload(Reload::AddressBook))
         return;
-    run<std::vector<AddressBookRecord>>(QString(), [](IWallet &w) { return w.addressBook(); },
+    runReload<std::vector<AddressBookRecord>>(Reload::AddressBook, [](IWallet &w) { return w.addressBook(); },
                                         [this](std::vector<AddressBookRecord> rows) {
-                                            endReload(Reload::AddressBook);
                                             applyAddressBook(rows);
                                         });
 }
@@ -796,9 +845,8 @@ void Wallet::reloadStakes()
 {
     if (!beginReload(Reload::Stakes))
         return;
-    run<std::vector<StakeRecord>>(QString(), [](IWallet &w) { return w.stakes(); },
+    runReload<std::vector<StakeRecord>>(Reload::Stakes, [](IWallet &w) { return w.stakes(); },
                                   [this](std::vector<StakeRecord> st) {
-                                      endReload(Reload::Stakes);
                                       QVariantList out;
                                       quint64 total = 0;
                                       for (const auto &s : st) {
@@ -822,9 +870,8 @@ void Wallet::reloadBns()
 {
     if (!beginReload(Reload::Bns))
         return;
-    run<std::vector<BnsRecord>>(QString(), [](IWallet &w) { return w.bnsRecords(); },
+    runReload<std::vector<BnsRecord>>(Reload::Bns, [](IWallet &w) { return w.bnsRecords(); },
                                 [this](std::vector<BnsRecord> recs) {
-                                    endReload(Reload::Bns);
                                     QVariantList out;
                                     for (const auto &b : recs)
                                         out << QVariantMap{{"name", b.name}, {"nameHash", b.nameHash}, {"owner", b.owner},
@@ -1234,6 +1281,65 @@ bool Wallet::changePassword(const QString &oldPassword, const QString &newPasswo
     else
         emit error(tr("Could not change password"));
     return ok;
+}
+
+void Wallet::requestSecrets(const QString &password)
+{
+    IEngine *engine = m_engine;
+    const QString keys = m_path + QStringLiteral(".keys");
+    run<QVariantMap>(tr("Reading keys…"),
+                     [engine, keys, password](IWallet &w) -> QVariantMap {
+                         if (!engine->verifyPassword(keys, password))
+                             return {};
+                         return QVariantMap{{"seed", w.seed()},
+                                            {"seedLanguage", w.seedLanguage()},
+                                            {"secretViewKey", w.secretViewKey()},
+                                            {"publicViewKey", w.publicViewKey()},
+                                            {"secretSpendKey", w.secretSpendKey()},
+                                            {"publicSpendKey", w.publicSpendKey()},
+                                            {"restoreHeight", double(w.refreshFromHeight())}};
+                     },
+                     [this](QVariantMap m) { emit secretsReady(m); });
+}
+
+void Wallet::requestChangePassword(const QString &oldPassword, const QString &newPassword)
+{
+    IEngine *engine = m_engine;
+    const QString keys = m_path + QStringLiteral(".keys");
+    run<int>(tr("Changing password…"),
+             [engine, keys, oldPassword, newPassword](IWallet &w) {
+                 if (!engine->verifyPassword(keys, oldPassword))
+                     return 0;  // wrong current password
+                 return w.setPassword(newPassword) ? 1 : 2;
+             },
+             [this](int r) {
+                 if (r == 0)
+                     emit error(tr("Current password is wrong"));
+                 else if (r == 1)
+                     emit info(tr("Password changed"));
+                 else
+                     emit error(tr("Could not change password"));
+                 emit passwordChangeDone(r == 1);
+             });
+}
+
+void Wallet::requestSignMessage(const QString &message)
+{
+    run<QString>(tr("Signing…"), [message](IWallet &w) { return w.signMessage(message); },
+                 [this](QString sig) { emit messageSigned(sig); });
+}
+
+void Wallet::requestVerifyMessage(const QString &message, const QString &address, const QString &signature)
+{
+    run<bool>(tr("Verifying…"),
+              [=](IWallet &w) { return w.verifySignedMessage(message, address.trimmed(), signature.trimmed()); },
+              [this](bool ok) { emit messageVerified(ok); });
+}
+
+void Wallet::requestTxKey(const QString &txid)
+{
+    run<QString>(tr("Reading transaction key…"), [txid](IWallet &w) { return w.txKey(txid); },
+                 [this, txid](QString key) { emit txKeyReady(txid, key); });
 }
 
 QString Wallet::signMessage(const QString &message)

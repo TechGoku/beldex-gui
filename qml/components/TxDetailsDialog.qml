@@ -55,16 +55,22 @@ BdxDialog {
         }
     }
 
+    Connections {
+        target: WalletManager.wallet
+        function onTxKeyReady(txid, key) {
+            if (!root.tx || txid !== root.tx.hash) return
+            root.txKey = key
+            if (!key.length) App.toast("No transaction key stored for this transaction", "info")
+        }
+    }
+
     footer: [
         BdxButton { text: "View on explorer"; variant: "accent"; onClicked: App.openTx(root.tx.hash) },
         BdxButton {
             text: "Get tx key"
             visible: !root.tx.incoming
-            onClicked: {
-                const k = WalletManager.wallet.txKey(root.tx.hash)
-                root.txKey = k
-                if (!k.length) App.toast("No transaction key stored for this transaction", "info")
-            }
+            enabled: !(WalletManager.wallet && WalletManager.wallet.busy)
+            onClicked: WalletManager.wallet.requestTxKey(root.tx.hash)
         },
         Item { Layout.fillWidth: true },
         BdxButton { text: "Close"; onClicked: root.close() }

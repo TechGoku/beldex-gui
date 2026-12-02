@@ -51,7 +51,8 @@ cmake --build "$BUILD" -j "$JOBS"
 mkdir -p "$DIST"
 
 pack() {  # cpack generator(s)
-    (cd "$BUILD" && cpack -G "$1" -B "$BUILD/cpack")
+    # Explicit return: called as `pack X || ...`, set -e is off inside the function and a cpack failure was ignored.
+    (cd "$BUILD" && cpack -G "$1" -B "$BUILD/cpack") || return 1
     find "$BUILD/cpack" -maxdepth 1 -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.tar.gz' -o -name '*.dmg' \
         -o -name '*.exe' -o -name '*.zip' \) -exec mv -f {} "$DIST/" \;
 }
@@ -104,6 +105,9 @@ windows)
         echo "==> makensis not found; skipping installer"
     fi
     pack ZIP
+    if command -v makensis >/dev/null && ! ls "$DIST"/*.exe >/dev/null 2>&1; then
+        echo "==> no installer in $DIST; .exe files under the build:"; find "$BUILD/cpack" -name '*.exe' | head; exit 1
+    fi
     ;;
 esac
 

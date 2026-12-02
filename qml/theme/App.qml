@@ -98,24 +98,29 @@ QtObject {
         if (!w) return
         _connectNet = w.netType
         const mode = nodeModeFor(w.netType)
+        // A local node this app runs is only kept in the modes that use it.
+        if (mode !== "local" && mode !== "hybrid" && DaemonManager.ownsProcess)
+            DaemonManager.stop()
         if (mode === "local") {
             startLocalNode(w.netType)
             return
         }
-        // auto: the configured node, then the public list. remote: only the configured node
-        // (the public list only if none is configured).
+        // hybrid: run the local node, but use a remote node until it has caught up (see _daemonEvents).
+        if (mode === "hybrid")
+            DaemonManager.start(w.netType, settings.daemonDataDir, _localNodeArgs(w.netType))
+        // auto / hybrid: the configured node, then the public list. remote: only the configured node
+        // (the public list only if none is configured). Never starts beldexd on its own.
         const custom = nodeFor(w.netType)
         let list = custom.length ? [custom] : []
-        if (mode === "auto" || list.length === 0)
+        if (mode !== "remote" || list.length === 0)
             for (const n of publicNodesFor(w.netType))
                 if (list.indexOf(n) < 0) list.push(n)
         if (list.length === 0) {
-            if (mode === "auto") {
-                toast(netNames[w.netType] + ": no public node available — starting a local node", "info")
-                startLocalNode(w.netType)
-            } else {
-                toast("Set a node address in Settings › Node", "error")
-            }
+            nodeState = ""
+            if (mode === "hybrid")
+                toast(netNames[w.netType] + ": no public node; the wallet connects once the local node has synced", "info")
+            else
+                toast("No node set for " + netNames[w.netType].toLowerCase() + ". Add one, or use a local node, in Settings › Node", "error")
             return
         }
         _candidates = list
@@ -123,8 +128,7 @@ QtObject {
         DaemonManager.probe(_candidates[0], w.netType)
     }
 
-    function startLocalNode(net) {
-        nodeState = "local-starting"
+    function _localNodeArgs(net) {
         DaemonManager.binaryPath = settings.daemonPath
         let extra = []
         if (net === 1)
@@ -132,7 +136,21 @@ QtObject {
                 extra.push("--add-peer", p)
         if (settings.daemonPrune)
             extra.push("--prune-blockchain")
-        DaemonManager.start(net, settings.daemonDataDir, extra)
+        return extra
+    }
+    function startLocalNode(net) {
+        nodeState = "local-starting"
+        DaemonManager.start(net, settings.daemonDataDir, _localNodeArgs(net))
+    }
+    // Local + remote: once the local node has caught up, move the wallet from the remote node to it.
+    function _maybeUseSyncedLocal() {
+        const w = WalletManager.wallet
+        if (!w || nodeModeFor(w.netType) !== "hybrid" || usingLocalNode || !DaemonManager.synchronized
+                || DaemonManager.netType !== w.netType)
+            return
+        nodeState = "local"
+        w.connectToDaemon(DaemonManager.rpcAddress, "", "", DaemonManager.ownsProcess)
+        toast("Local node synced: the wallet now uses it", "ok")
     }
 
     function _useRemote(address) {
@@ -158,9 +176,11 @@ QtObject {
             app._candidates = app._candidates.slice(1)
             if (app._candidates.length > 0) {
                 DaemonManager.probe(app._candidates[0], app._connectNet)
-            } else if (app.nodeModeFor(app._connectNet) === "auto") {
-                app.toast("No public node answered — starting a local node", "info")
-                app.startLocalNode(app._connectNet)
+            } else if (app.nodeModeFor(app._connectNet) !== "remote") {
+                app.nodeState = ""
+                app.toast(app.nodeModeFor(app._connectNet) === "hybrid"
+                          ? "No public node answered; the wallet connects once the local node has synced"
+                          : "No public node answered. Try again, or use a local node in Settings › Node", "error")
             } else {
                 app.nodeState = ""
                 app.toast(message, "error")
@@ -168,6 +188,7 @@ QtObject {
                 if (WalletManager.wallet) WalletManager.wallet.connectToDaemon(app.nodeFor(app._connectNet), app.settings.nodeUser, app.settings.nodePassword, app.settings.nodeTrusted)
             }
         }
+        function onStatusChanged() { app._maybeUseSyncedLocal() }
         function onReadyForWallet(rpcAddress) {
             const w = WalletManager.wallet
             if (!w || app.nodeState !== "local-starting" || w.netType !== DaemonManager.netType)
@@ -177,9 +198,13 @@ QtObject {
             w.connectToDaemon(rpcAddress, "", "", DaemonManager.ownsProcess)
         }
         function onError(message) {
+            const w = WalletManager.wallet
             if (app.usingLocalNode) {
                 app.toast(message, "error")
                 app.nodeState = ""
+            } else if (w && app.nodeModeFor(w.netType) === "hybrid") {
+                // Local + remote: the wallet carries on with the remote node; only report the local failure.
+                app.toast("Local node: " + message, "error")
             }
         }
     }

@@ -17,6 +17,7 @@
 #include <QDir>
 #include <QJsonDocument>
 #include <QSet>
+#include <QStandardPaths>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
@@ -276,6 +277,118 @@ public:
         auto *app = m_engine.singletonInstance<QObject *>("BeldexGui", "App");
         if (auto *settings = app ? app->property("settings").value<QObject *>() : nullptr)
             settings->setProperty(name, v);
+    }
+
+    // BELDEX_GUI_TOUR=nodes (testnet; settings: testnetNode = a reachable testnet node, testnetNodeMode = hybrid):
+    // Local + remote connects through the remote node at once and runs beldexd; Remote stops that beldexd;
+    // Local + remote starts it again. BELDEX_GUI_TOUR_HOLD=1 leaves the app running at the end (to be killed).
+    void startNodes()
+    {
+        const QString walletDir = tourWalletDir();
+        auto *dm = DaemonManager::instance();
+        auto app = [this](const char *fn, const QVariant &a = {}, const QVariant &b = {}) {
+            QObject *o = m_engine.singletonInstance<QObject *>("BeldexGui", "App");
+            if (!a.isValid())
+                QMetaObject::invokeMethod(o, fn);
+            else if (!b.isValid())
+                QMetaObject::invokeMethod(o, fn, Q_ARG(QVariant, a));
+            else
+                QMetaObject::invokeMethod(o, fn, Q_ARG(QVariant, a), Q_ARG(QVariant, b));
+        };
+        step(500, [this, walletDir] { m_mgr.createWallet(walletDir, QStringLiteral("n"), QStringLiteral("pw"), 1); });
+        step(1000, [] {});
+        waitStep(90, "hybrid: wallet connected through the remote node", [this] {
+            auto *w = m_mgr.wallet();
+            return w && w->connectionStatus() == 1;
+        });
+        waitStep(30, "hybrid: the app runs beldexd", [dm] { return dm->ownsProcess(); });
+        step(500, [this, dm] {
+            qInfo("tour: daemon pid file %s", qPrintable(QFileInfo::exists(QStandardPaths::writableLocation(
+                QStandardPaths::AppDataLocation) + QStringLiteral("/beldexd-testnet.pid")) ? "written" : "MISSING"));
+            shot("nodes-hybrid");
+        });
+        step(500, [app] { app("setNodeModeFor", 1, QStringLiteral("remote")); app("connectWallet"); });
+        waitStep(60, "remote: the app's beldexd is stopped", [dm] { return !dm->ownsProcess(); });
+        waitStep(30, "remote: wallet still connected", [this] {
+            auto *w = m_mgr.wallet();
+            if (w)
+                qInfo("tour:   conn=%d busy=%d '%s' daemon=%s", w->connectionStatus(), int(w->busy()), qPrintable(w->busyText()),
+                      qPrintable(w->daemonAddress()));
+            return w && w->connectionStatus() == 1;
+        });
+        step(500, [app] { app("setNodeModeFor", 1, QStringLiteral("hybrid")); app("connectWallet"); });
+        waitStep(30, "hybrid again: beldexd started again", [dm] { return dm->ownsProcess(); });
+        step(1000, [this] {
+            if (qEnvironmentVariableIsSet("BELDEX_GUI_TOUR_HOLD")) {
+                qInfo("tour: holding (kill me)");
+                m_hold = true;
+                return;
+            }
+            qInfo("tour: %s (%d failure%s)", m_failures ? "FAILED" : "OK", m_failures, m_failures == 1 ? "" : "s");
+            QCoreApplication::exit(m_failures ? 1 : 0);
+        });
+        next();
+    }
+    // A step that waits (polling every second, up to maxSec) for `done`, then records the check.
+    void waitStep(int maxSec, const char *what, std::function<bool()> done)
+    {
+        step(0, [this, maxSec, what, done] {
+            m_hold = true;
+            auto *t = new QTimer(this);
+            auto *n = new int(0);
+            connect(t, &QTimer::timeout, this, [this, t, n, maxSec, what, done] {
+                const bool ok = done();
+                if (!ok && ++*n < maxSec)
+                    return;
+                t->deleteLater();
+                delete n;
+                if (!ok && qEnvironmentVariableIsSet("BELDEX_GUI_TOUR_ABORT_ON_STALL")) {
+                    qWarning("tour: '%s' timed out; aborting for a backtrace", what);
+                    std::abort();
+                }
+                check(ok, what);
+                m_hold = false;
+                next();
+            });
+            t->start(1000);
+        });
+    }
+
+    // BELDEX_GUI_TOUR=secrets: show the seed and keys (and copy them) again and again, during a scan and after.
+    // Reported: showing the seed a second time crashed the app.
+    void startSecrets()
+    {
+        const QString walletDir = tourWalletDir();
+        step(500, [this, walletDir] { m_mgr.createWallet(walletDir, QStringLiteral("s"), QStringLiteral("pw"), 0); });
+        for (int round = 0; round < 6; ++round) {
+            step(round < 3 ? 1500 : 4000, [this, round] {
+                auto *w = m_mgr.wallet();
+                if (!w)
+                    return;
+                // What the Settings page does now: ask on the worker thread, get the result as a signal.
+                auto *conn = new QMetaObject::Connection;
+                *conn = QObject::connect(w, &Wallet::secretsReady, this, [this, conn](const QVariantMap &m) {
+                    check(m.value("seed").toString().split(' ').size() == 25, "seed arrives asynchronously");
+                    QObject::disconnect(*conn);
+                    delete conn;
+                });
+                w->requestSecrets(QStringLiteral("pw"));
+                const QVariantMap a = w->secrets(QStringLiteral("pw"));
+                check(a.value("seed").toString().split(' ').size() == 25, "seed shown");
+                m_mgr.copySecretToClipboard(a.value("seed").toString());
+                const QVariantMap b = w->secrets(QStringLiteral("pw"));
+                check(a.value("seed") == b.value("seed"), "seed shown again, same words");
+                check(w->secrets(QStringLiteral("wrong")).isEmpty(), "wrong password shows nothing");
+                qInfo("tour: round %d height %.0f scanning=%d", round, w->blockHeight(), int(!w->synchronized()));
+            });
+        }
+        step(500, [this] { setProp("page", "settings"); });
+        step(1500, [this] { shot("secrets-settings"); m_mgr.closeWallet(); });
+        step(500, [this] {
+            qInfo("tour: %s (%d failure%s)", m_failures ? "FAILED" : "OK", m_failures, m_failures == 1 ? "" : "s");
+            QCoreApplication::exit(m_failures ? 1 : 0);
+        });
+        next();
     }
 
     // BELDEX_GUI_TOUR=history-dump BELDEX_GUI_TOUR_WALLET=<path> BELDEX_GUI_TOUR_PASSWORD=<pw>: open a wallet, let it
@@ -1130,6 +1243,14 @@ public:
     {
         if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("tokens-real")) {
             startRealTokens();
+            return;
+        }
+        if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("nodes")) {
+            startNodes();
+            return;
+        }
+        if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("secrets")) {
+            startSecrets();
             return;
         }
         if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("history-dump")) {

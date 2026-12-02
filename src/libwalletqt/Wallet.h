@@ -199,12 +199,24 @@ public:
     Q_INVOKABLE QVariantMap secrets(const QString &password);  // {seed, secretViewKey, ...} or {} if wrong
     Q_INVOKABLE bool changePassword(const QString &oldPassword, const QString &newPassword);
     Q_INVOKABLE QString signMessage(const QString &message);
+    // The same, on the wallet's worker thread: the window never waits on the wallet (a long reload or a slow
+    // node could freeze it for seconds, which Windows reports as "not responding"). Results come as signals.
+    Q_INVOKABLE void requestSecrets(const QString &password);                        // -> secretsReady
+    Q_INVOKABLE void requestChangePassword(const QString &oldPassword, const QString &newPassword);  // -> passwordChangeDone
+    Q_INVOKABLE void requestSignMessage(const QString &message);                    // -> messageSigned
+    Q_INVOKABLE void requestVerifyMessage(const QString &message, const QString &address, const QString &signature);  // -> messageVerified
+    Q_INVOKABLE void requestTxKey(const QString &txid);                             // -> txKeyReady
     Q_INVOKABLE bool verifyMessage(const QString &message, const QString &address, const QString &signature);
 
     // called (queued) from WalletListenerProxy
     void onListenerUpdated(bool historyMayChange, quint64 scanHeight = 0);
 
 signals:
+    void secretsReady(const QVariantMap &secrets);  // {} if the password was wrong
+    void passwordChangeDone(bool ok);
+    void messageSigned(const QString &signature);
+    void messageVerified(bool valid);
+    void txKeyReady(const QString &txid, const QString &key);
     void accountIndexChanged();
     void accountsChanged();
     void balanceChanged();
@@ -238,6 +250,7 @@ private:
     void endBusy();
 
     enum class Reload { Balances, History, Subaddresses, AddressBook, Stakes, Bns };
+    template <typename R> void runReload(Reload r, std::function<R(bdx::IWallet &)> work, std::function<void(R)> apply);
     bool beginReload(Reload r);
     void endReload(Reload r);
     void flushDeferredReloads();

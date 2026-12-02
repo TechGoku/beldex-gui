@@ -75,28 +75,35 @@ Corners are square, the primary button is the explorer's white SEARCH block, and
 | **Seed backup** | **Receive** | **Settings** |
 | ![](docs/screenshots/13-new-wallet-seed.png) | ![](docs/screenshots/05-receive.png) | ![](docs/screenshots/10-settings.png) |
 
-## Nodes: remote, local, auto
+## Nodes: auto, remote, local, local + remote
 
-Settings › Node sets one mode per network:
+Settings › Node sets one mode per network. Picking a mode applies it at once.
 
 | Mode   | What it does |
 |--------|--------------|
-| Auto   | Tries the configured node, then the public list. The first one that answers **on the right network** is used. If none answers, it starts a local `beldexd` and connects to it. Default for every network. |
-| Remote | Uses only the given node (with optional RPC login). |
-| Local  | Runs `beldexd` on this computer (built by `scripts/build-beldex-core.sh`), shows its sync progress, connects the wallet to `127.0.0.1:19091 / 29091 / 39091`, and stops it when the app quits. An already-running beldexd on that port is used as-is. |
+| Auto   | Tries the configured node, then the public list. The first one that answers **on the right network** is used. Never starts anything on this computer. Default for every network. |
+| Remote | Uses only the given node (with optional RPC login, and `https://host:port` for a node that serves TLS). |
+| Local  | Runs `beldexd` on this computer (built by `scripts/build-beldex-core.sh`), shows its sync progress and connects the wallet to `127.0.0.1:19091 / 29091 / 39091` once it is up. Best privacy; the first sync takes hours. |
+| Local + remote | Runs `beldexd` as in Local, but uses a remote node (as in Auto) while it syncs, then moves the wallet to the local node by itself once that has caught up. |
+
+**The app's local node never outlives it.** Switching to Auto or Remote stops it, and quitting stops it cleanly (stop RPC,
+then SIGTERM, then kill). If the app dies instead (crash, forced close), Linux sends `beldexd` SIGTERM (`PR_SET_PDEATHSIG`)
+and Windows ends it through a job object. The app also writes `beldexd-<network>.pid` in its data folder: a node it
+started that is still running at the next launch (macOS after a crash, or an older version) is recognised and stopped
+on quit like its own. A `beldexd` you started yourself on that port is used as-is and left running.
 
 Wallets always open on their own network: if the selector says mainnet but the file is a testnet wallet, the app retries
 on the right network. Sending waits until a local node has caught up with the network. The node's log goes to
 `~/.local/share/Beldex/beldex-gui/beldexd-<network>.log`.
 
 The wizard offers mainnet, testnet and devnet. Every network defaults to Auto: the configured node, then the public
-ones, then a local node. `BELDEX_GUI_MAINNET_ONLY=1` hides testnet and devnet.
+ones. `BELDEX_GUI_MAINNET_ONLY=1` hides testnet and devnet.
 
 | Network | Public node(s) |
 |---------|----------------|
 | Mainnet | `publicnode1`–`publicnode5.rpcnode.stream:29095` |
 | Testnet | `209.126.86.93:29091` (testnet, hard fork v22) |
-| Devnet  | none: runs a local node |
+| Devnet  | none: use Local node |
 
 **One wallet on several networks.** Click the network badge (◈ MAINNET ▾) in the status bar, or Settings › Wallet ›
 Switch network. A wallet file belongs to one network, so the app keeps the same seed as a separate wallet next to the
@@ -253,6 +260,13 @@ automatically, and they should go upstream:
   previous one; anything else is dropped and fetched the normal way. The last stretch near the tip is unchanged. A
   100,000-block mainnet restore against `publicnode1` went from 113 s to 81 s (scan rate 1,230 → 1,960 blocks/s).
   `BELDEX_WALLET_BLOCK_PREFETCH=<n>` sets the depth (0 turns it off).
+
+- **`0008`: a stopped scan kept waiting on the node.** `wallet2::stop()` only set a flag that the scan checks between
+  node requests, so closing the wallet, or reconnecting it to another node, waited for the request in flight (up to the
+  30 s RPC timeout). Worse, a scan that was just starting set that flag back, so a stop could be lost and a restore kept
+  downloading block hashes for minutes. The patch makes `stop()` cancel the request in flight, fixes
+  `http_client::cancel()` (it left the 1 ms timeout in place for every later request on that client), and doesn't report
+  a scan stopped on purpose as a wallet error. The app also repeats the stop until the scan has really ended.
 
 - **`WalletImpl::stop()` couldn't stop a scan.** It took the refresh lock that the scan holds for its whole duration,
   then set `wallet2`'s atomic stop flag, so it only returned once the scan had finished. The patch sets the flag without

@@ -28,8 +28,12 @@ BdxPage {
                 readonly property string mode: App.nodeModeFor(net)
 
                 Mono {
-                    text: "The wallet reads the blockchain through a Beldex node. Auto uses a public node when one answers on "
-                        + page.w.netName.toLowerCase() + ", otherwise it runs beldexd on this computer. A local node gives the best privacy."
+                    text: ({
+                        "auto": "Auto: your node if you set one, otherwise a public node. Nothing runs on this computer.",
+                        "remote": "Remote: only the node you set below.",
+                        "local": "Local: runs beldexd on this computer and waits for it to sync. Best privacy; the first sync takes hours.",
+                        "hybrid": "Local + remote: runs beldexd on this computer, uses a remote node while it syncs, then switches to it."
+                    })[App.nodeModeFor(page.w.netType)] || ""
                     color: Theme.textDim
                     font.pixelSize: 11
                     wrapMode: Text.WordWrap
@@ -37,8 +41,10 @@ BdxPage {
                 }
                 ChipGroup {
                     current: App.nodeModeFor(page.w.netType)
-                    model: [{ value: "auto", label: "Auto" }, { value: "remote", label: "Remote node" }, { value: "local", label: "Local node" }]
-                    onPicked: v => App.setNodeModeFor(page.w.netType, v)
+                    model: [{ value: "auto", label: "Auto" }, { value: "remote", label: "Remote" },
+                            { value: "local", label: "Local" }, { value: "hybrid", label: "Local + remote" }]
+                    // Takes effect at once (and stops a local node this app runs if the new mode has none).
+                    onPicked: v => { App.setNodeModeFor(page.w.netType, v); App.connectWallet() }
                 }
 
                 // ---- remote --------------------------------------------------------------------
@@ -98,7 +104,7 @@ BdxPage {
 
                 // ---- local ---------------------------------------------------------------------
                 ColumnLayout {
-                    visible: App.nodeModeFor(page.w.netType) !== "remote"
+                    visible: App.nodeModeFor(page.w.netType) === "local" || App.nodeModeFor(page.w.netType) === "hybrid"
                     spacing: 12
                     Layout.fillWidth: true
                     Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
@@ -197,7 +203,7 @@ BdxPage {
                                 App.settings.nodePassword = nodePass.text
                                 App.settings.nodeTrusted = trusted.checked
                             }
-                            if (App.nodeModeFor(net) !== "remote") {
+                            if (App.nodeModeFor(net) === "local" || App.nodeModeFor(net) === "hybrid") {
                                 App.settings.daemonPath = daemonPath.text.trim() === DaemonManager.binaryPath ? "" : daemonPath.text.trim()
                                 App.settings.daemonDataDir = dataDir.text.trim()
                                 App.settings.testnetPeers = peers.text.trim()
@@ -219,7 +225,7 @@ BdxPage {
                         text: "Sign with this wallet"
                         variant: "accent"
                         enabled: msg.text.length > 0
-                        onClicked: { sig.text = page.w.signMessage(msg.text); signer.text = page.w.primaryAddress }
+                        onClicked: page.w.requestSignMessage(msg.text)
                     }
                     Item { Layout.fillWidth: true }
                 }
@@ -230,10 +236,7 @@ BdxPage {
                     BdxButton {
                         text: "Verify"
                         enabled: msg.text.length > 0 && sig.text.length > 0 && signer.text.length > 0
-                        onClicked: {
-                            const ok = page.w.verifyMessage(msg.text, signer.text, sig.text)
-                            App.toast(ok ? "Signature is valid" : "Signature is NOT valid for this address", ok ? "ok" : "error")
-                        }
+                        onClicked: page.w.requestVerifyMessage(msg.text, signer.text, sig.text)
                     }
                 }
             }
@@ -266,7 +269,7 @@ BdxPage {
                         text: "Show seed & keys"
                         variant: "accent"
                         onClicked: App.askPassword("Your seed gives full control of your funds. Make sure nobody can see your screen.",
-                                                   pw => { page.secrets = page.w.secrets(pw) })
+                                                   pw => page.w.requestSecrets(pw))
                     }
                     BdxButton { text: "Change password"; onClicked: pwDialog.open() }
                     BdxButton { text: "Rescan…"; onClicked: rescanDialog.open() }
@@ -366,11 +369,22 @@ BdxPage {
             BdxButton {
                 text: "Change"
                 variant: "primary"
-                enabled: newPw.text.length > 0 && newPw.text === newPw2.text
-                onClicked: if (page.w.changePassword(oldPw.text, newPw.text)) pwDialog.close()
+                enabled: newPw.text.length > 0 && newPw.text === newPw2.text && !page.w.busy
+                onClicked: page.w.requestChangePassword(oldPw.text, newPw.text)
             }
         ]
     }
 
     onVisibleChanged: if (!visible) secrets = ({})
+
+    // Results of the wallet calls above (they run off the UI thread).
+    Connections {
+        target: page.w
+        function onSecretsReady(m) { if (page.visible) page.secrets = m }
+        function onMessageSigned(s) { sig.text = s; signer.text = page.w.primaryAddress }
+        function onMessageVerified(ok) {
+            App.toast(ok ? "Signature is valid" : "Signature is NOT valid for this address", ok ? "ok" : "error")
+        }
+        function onPasswordChangeDone(ok) { if (ok) pwDialog.close() }
+    }
 }

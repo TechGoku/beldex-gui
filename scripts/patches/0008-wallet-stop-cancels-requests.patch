@@ -1,0 +1,74 @@
+diff --git a/src/rpc/http_client.h b/src/rpc/http_client.h
+--- a/src/rpc/http_client.h
++++ b/src/rpc/http_client.h
+@@ -76,6 +76,9 @@
+     if (!base_url_.empty())
+       set_base_url(std::move(base_url_));
+     session.SetUserAgent("beldex rpc client v" + std::string{BELDEX_VERSION_STR});
++    // curl calls this at least once a second during a transfer; returning false aborts it (see cancel()).
++    session.SetProgressCallback(cpr::ProgressCallback{
++        [this](cpr::cpr_off_t, cpr::cpr_off_t, cpr::cpr_off_t, cpr::cpr_off_t, intptr_t) { return !cancelled.load(std::memory_order_relaxed); }});
+   }
+ 
+   /// Sets the base_url to the given one. Will have / appended if it doesn't already end in /.  The
+@@ -300,6 +303,7 @@
+   mutable std::shared_mutex params_mutex;
+   mutable std::mutex session_mutex;
+   std::atomic<int> json_rpc_id = 0;
++  std::atomic<bool> cancelled = false;  // set by cancel(): aborts the request in flight; cleared by the next one
+ 
+   std::atomic<uint64_t> bytes_sent = 0;
+   std::atomic<uint64_t> bytes_received = 0;
+diff --git a/src/rpc/http_client.cpp b/src/rpc/http_client.cpp
+--- a/src/rpc/http_client.cpp
++++ b/src/rpc/http_client.cpp
+@@ -42,9 +42,10 @@
+ }
+ 
+ void http_client::cancel() {
+-  // We *don't* take a session lock here, which is a little dirty, but resetting the timeout seems
+-  // small enough as to not cause issues when done from another thread.
+-  session.SetTimeout(1ms);
++  // Changing the session timeout from another thread doesn't reach a transfer that is already running
++  // (curl reads it when the request starts), so a request in flight is aborted through the progress
++  // callback instead, which curl calls at least once a second.
++  cancelled = true;
+ }
+ 
+ http_client::WipedAuth::WipedAuth(std::string_view username, std::string_view password)
+@@ -165,6 +166,7 @@
+ cpr::Response http_client::post(const std::string& uri, cpr::Body body, cpr::Header header) {
+   if (base_url.str().empty())
+     throw http_client_error{"Cannot submit request: no base url has been set"};
++  cancelled = false;  // a cancel() applies to the request in flight, not to later ones
+ 
+   cpr::Response res;
+   {
+diff --git a/src/wallet/api/wallet.cpp b/src/wallet/api/wallet.cpp
+--- a/src/wallet/api/wallet.cpp
++++ b/src/wallet/api/wallet.cpp
+@@ -3969,7 +3969,9 @@
+                LOG_PRINT_L3(__FUNCTION__ << ": skipping refresh - daemon is not synced");
+             }
+         } catch (const std::exception &e) {
+-            setStatusError(e.what());
++            // A scan stopped on purpose (pause, close) ends with its cancelled request failing; not an error.
++            if (m_refreshEnabled)
++                setStatusError(e.what());
+             break;
+         }
+     } while (!rescan && (rescan=m_refreshShouldRescan.exchange(false))); // repeat if not rescanned and rescan was requested
+diff --git a/src/wallet/wallet2.h b/src/wallet/wallet2.h
+--- a/src/wallet/wallet2.h
++++ b/src/wallet/wallet2.h
+@@ -832,7 +832,9 @@
+         bool trusted_daemon = true);
+     bool set_proxy(const std::string &address);
+ 
+-    void stop() { m_run.store(false, std::memory_order_relaxed); m_message_store.stop(); }
++    // Also cuts short a node request in flight (a slow node could otherwise hold a stopped scan, and with it
++    // closing the wallet, for the whole request timeout).
++    void stop() { m_run.store(false, std::memory_order_relaxed); m_message_store.stop(); m_http_client.cancel(); }
+ 
+     i_wallet2_callback* callback() const { return m_callback; }
+     void callback(i_wallet2_callback* callback) { m_callback = callback; }
