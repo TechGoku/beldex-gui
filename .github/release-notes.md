@@ -14,7 +14,20 @@ Native desktop wallet for **Beldex (BDX)**, built with Qt 6 / QML and Beldex cor
 
 Each package includes the wallet and `beldexd`, which the wallet can run as a local node. Verify your download against `SHA256SUMS.txt`.
 
-### New in 0.1.3
+### New in 0.1.4
+
+- **Approve every transaction** with your wallet password or fingerprint (Windows Hello on Windows); on by default, in Settings › Security
+- **Lock screen**: locks when idle, when the screen locks or the computer sleeps, and with Ctrl+L
+- **Forgot your password?** Restore the wallet from its seed or keys with a new password, in place. The old files are kept unless the restored wallet is confirmed to be the same full wallet
+- **Switch wallets** from the wallet menu (Ctrl+O), and **delete a wallet** (to the trash) from the wallet list or Settings
+- New passwords must be reasonably strong, and the node's RPC password moves from the settings file to the system keyring
+- Smoother, more compact interface that fits small windows; amounts are never cut off
+- Fixed: closing the app while a transaction was being sent could cancel it without telling you
+- Fixed: sweeping to "this account" from account 1 or higher sent the coins to account 0 of the same wallet
+- Fixed: a crash when a wallet closed with a transaction waiting; long waits for "Show seed & keys" on a new wallet
+- Fixed: the local node after switching networks or turning it off and on; your own node with a login in Auto mode; BNS updates, and names bought from other accounts
+
+### Earlier: 0.1.3
 
 - **Dark and light themes**: a more readable dark theme (clearer secondary text, visible borders) and a new light theme; Settings › Appearance switches Dark / Light / System
 - **Clearer Overview**: balance, unlocked, locked, staked and sync are separate cards with bold values and a colour bar each
@@ -45,6 +58,7 @@ Each package includes the wallet and `beldexd`, which the wallet can run as a lo
 
 ### Please note
 
+- **New and lightly tested on Windows:** Windows Hello approval and locking with the Windows session. The wallet password always works. Touch ID isn't available on macOS yet.
 - **Pre-release.** Sending, staking and BNS haven't been tested with real funds yet. Try them with small amounts or on testnet first.
 - **Unsigned builds.** On Windows, SmartScreen asks you to confirm ("More info" → "Run anyway"), and some antivirus programs may flag `beldexd.exe` because it contains Beldex's built-in miner. On macOS, right-click the app → Open the first time.
 - Built on Beldex core's `feature-privacy-token` branch, which is what the testnet (v22) runs; it isn't a Beldex core release yet. The first switch of a wallet to testnet downloads the testnet block list, which takes several minutes. Devnet can't start in current core.
