@@ -32,6 +32,7 @@ Item {
     }
     function refreshWallets() { wallets = listWallets() }
     function pickVerifyWords() {
+        if (seedWords.length < 3) return
         const idx = []
         while (idx.length < 3) {
             const i = Math.floor(Math.random() * seedWords.length)
@@ -47,6 +48,7 @@ Item {
     function nameError(name) {
         if (name.length === 0) return ""
         if (!/^[A-Za-z0-9 _.-]+$/.test(name)) return "Use letters, numbers, space, dot, dash or underscore"
+        if (name[0] === "." && !(recover && recover.inPlace && name === recover.name)) return "The name can't start with a dot"
         if (recover && recover.inPlace && name === recover.name) return ""
         if (WalletManager.walletExists(WalletManager.walletPath(App.walletDir, name))) return "A wallet with this name already exists"
         return ""
@@ -113,6 +115,22 @@ Item {
         target: WalletManager
         function onWalletError(message) { App.wizardHold = false }
         function onWalletOpened() { if (App.wizardHold) wiz.step = "seed" }
+        // Closed from the lock screen while the new seed was on screen: back to the start, not an empty seed page.
+        function onWalletChanged() {
+            if (WalletManager.walletOpen || (wiz.step !== "seed" && wiz.step !== "verify")) return
+            App.wizardHold = false
+            wiz.step = "home"
+            wiz.refreshWallets()
+            if (App.recoverPath.length > 0) {
+                const p = App.recoverPath
+                App.recoverPath = ""
+                Qt.callLater(() => recoverDialog.openFor(p))
+            }
+        }
+    }
+    Connections {
+        target: Security
+        function onLockedChanged() { if (!Security.locked) wiz.updateCaptureBlock() }   // locking lifted it
     }
 
     Flickable {
@@ -678,7 +696,7 @@ Item {
         title: "Choose a Beldex wallet"
         nameFilters: ["Wallet keys (*.keys)", "All files (*)"]
         currentFolder: WalletManager.localFileToUrl(App.walletDir)
-        onAccepted: { wiz.openPath = WalletManager.urlToLocalFile(selectedFile); openDialog.open() }
+        onAccepted: { wiz.openPath = WalletManager.urlToLocalFile(selectedFile).replace(/\.keys$/, ""); openDialog.open() }
     }
     FolderDialog {
         id: folderDialog

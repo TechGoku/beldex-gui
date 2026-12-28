@@ -154,7 +154,8 @@ sudo apt install build-essential cmake git autoconf automake libtool pkg-config 
 # builds libwallet_merged.a (linked into the GUI) and bin/beldexd (the local node)
 git submodule update --init --recursive
 ./scripts/build-beldex-core.sh            # builds external/beldex → libwallet_merged.a
-cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=$HOME/Qt/6.8.3/gcc_64
+# BELDEX_GUI_DAEMON_HINT_FROM_BUILD lets this build find the beldexd made above (packages carry their own)
+cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=$HOME/Qt/6.8.3/gcc_64 -DBELDEX_GUI_DAEMON_HINT_FROM_BUILD=ON
 cmake --build build
 ```
 
@@ -248,7 +249,7 @@ To watch a full restore sync (restore from seed at height 0, poll until Synced),
 
 On a GNOME Wayland session the app runs on X11 (XWayland), so GNOME draws its normal title bar with your button layout,
 snapping and window menu; GNOME gives native Wayland apps no title bar. Set `BELDEX_GUI_WAYLAND=1` (or
-`QT_QPA_PLATFORM`) to run on Wayland anyway. The title bar follows the app's light or dark theme on GNOME and on Windows.
+`QT_QPA_PLATFORM`) to run on Wayland anyway (a build using your own Qt only: the packages bundle just the X11 plugin). The title bar follows the app's light or dark theme on GNOME and on Windows.
 
 Beldex core writes its log to `~/.local/share/Beldex/beldex-gui/beldex-wallet-gui.log` (shown under Settings › About),
 not to the terminal.
@@ -282,6 +283,10 @@ automatically, and they should go upstream:
   downloading block hashes for minutes. The patch makes `stop()` cancel the request in flight, fixes
   `http_client::cancel()` (it left the 1 ms timeout in place for every later request on that client), and doesn't report
   a scan stopped on purpose as a wallet error. The app also repeats the stop until the scan has really ended.
+
+- **`0010`: extra node connections didn't log in.** `http_client::copy_params_from` copied the login but not the flag that
+  applies it, so requests on a copied client (such as the parallel block download of `0007`)
+  went out without it and a node with `--rpc-login` refused them.
 
 - **`WalletImpl::stop()` couldn't stop a scan.** It took the refresh lock that the scan holds for its whole duration,
   then set `wallet2`'s atomic stop flag, so it only returned once the scan had finished. The patch sets the flag without

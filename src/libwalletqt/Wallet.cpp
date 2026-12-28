@@ -147,7 +147,8 @@ void Wallet::beginRelease()
         // Both calls are lock-free. Stopping the scan releases core's refresh lock within one batch, so
         // queued jobs finish and closing saves the progress made so far instead of waiting for the scan.
         m_w->pauseRefresh();
-        m_w->stopScan();
+        if (!m_committing)   // stopScan() also cancels the node request in flight, which would be the payment
+            m_w->stopScan();
     }
 }
 
@@ -158,10 +159,13 @@ std::unique_ptr<IWallet> Wallet::finishRelease()
 {
     // Queued jobs (and closing) wait on the scan's lock, and a queued job may start the scan again (a
     // reconnect does), so keep stopping it until the jobs are done, then make sure it has ended.
+    // While a transaction is being sent, only wait: cancelling its request would abort the payment, or leave it sent
+    // but not recorded.
     while (!m_worker.waitForDone(100))
         if (m_w) {
             m_w->pauseRefresh();
-            m_w->stopScan();
+            if (!m_committing)
+                m_w->stopScan();
         }
     if (m_w)
         stopScanUntilIdle(*m_w, 60000);
@@ -197,7 +201,9 @@ static bool stopScanUntilIdle(IWallet &w, qint64 maxMs)
 // end. For things the user asked for, pause the scan, do the call, and resume it.
 template <typename R, typename F> static R withScanPaused(F &work, IWallet &w)
 {
-    const bool scanning = w.isRefreshing();
+    // Also when no scan runs right now but one may start: beginning a moment after this check, it held the call for its
+    // whole length (minutes for the first scan: "Show seed & keys" straight after opening a new wallet).
+    const bool scanning = w.refreshEnabled() || w.isRefreshing();
     if (scanning)
         stopScanUntilIdle(w, 20000);
     struct Resume {
@@ -352,7 +358,7 @@ void Wallet::endBusy()
 
 // --- identity --------------------------------------------------------------------------------
 
-QString Wallet::name() const { return QFileInfo(m_path).completeBaseName(); }
+QString Wallet::name() const { return QFileInfo(m_path).fileName(); }   // names may contain dots
 
 QString Wallet::netName() const
 {
@@ -1066,7 +1072,8 @@ void Wallet::sweep(const QString &what, const QString &address, bool flash)
     }
     const int decimals = bdxOnly || all ? 0 : *tokenDecimals(what);
     run<std::unique_ptr<IPendingTx>>(tr("Creating sweep transaction…"),
-                                     [what, to, prio, acct](IWallet &w) { return w.sweep(what, to, prio, acct); },
+                                     // `dest`, not the empty field: core's own default is account 0, not the account shown.
+                                     [what, dest, prio, acct](IWallet &w) { return w.sweep(what, dest, prio, acct); },
                                      [this, flash, dest, note, what, unit, bdxOnly, all, decimals](std::unique_ptr<IPendingTx> tx) {
                                          if (bdxOnly) {
                                              emitCreated(std::move(tx), QStringLiteral("sweep"), {dest}, flash, note);
@@ -1089,8 +1096,14 @@ void Wallet::estimateFee(int recipients, bool flash)
 
 void Wallet::commitTransaction(PendingTransaction *tx)
 {
-    if (!tx || !tx->raw())
+    if (!tx || !tx->raw() || m_releasing)
         return;
+    // Never from behind the lock screen, whatever the approval setting says.
+    if (auto *sec = Security::instance(); sec && sec->locked()) {
+        emit error(tr("The wallet is locked"));
+        emit transactionApprovalMissing();
+        return;
+    }
     // Nothing is broadcast without an approval (password or OS check) when the user asked for one, whatever
     // called this: the check lives here, not only in the confirmation dialog.
     if (auto *sec = Security::instance(); sec && sec->txApproval() && !sec->consumeApproval(m_path)) {
@@ -1107,8 +1120,11 @@ void Wallet::commitTransaction(PendingTransaction *tx)
         QString error;
         QStringList ids;
     };
+    m_committing = true;
     run<Sent>(tr("Broadcasting transaction…"),
-                                  [raw, flash, tokenOpId](IWallet &w) {
+                                  [this, raw, flash, tokenOpId](IWallet &w) {
+                                      // Runs before the wallet object goes away (finishRelease waits for this job).
+                                      struct Done { std::atomic<bool> &f; ~Done() { f = false; } } done{m_committing};
                                       Sent r;
                                       r.ids = raw->txids();   // core empties the pending transaction on commit
                                       r.ok = raw->commit(flash);
@@ -1242,8 +1258,12 @@ static BnsRequest bnsFromMap(const QVariantMap &m)
 
 void Wallet::buyBns(const QVariantMap &fields)
 {
-    const BnsRequest req = bnsFromMap(fields);
+    BnsRequest req = bnsFromMap(fields);
     const quint32 acct = quint32(m_account);
+    // Core would make the paying account's address the owner, but lists only names owned by account 0: a name bought
+    // from another account never showed up under "Your names", and couldn't be renewed.
+    if (req.owner.trimmed().isEmpty())
+        req.owner = m_primaryAddress;
     run<std::unique_ptr<IPendingTx>>(tr("Preparing BNS purchase…"), [req, acct](IWallet &w) { return w.buyBns(req, acct); },
                                      [this, req](std::unique_ptr<IPendingTx> tx) {
                                          emitCreated(std::move(tx), QStringLiteral("bns-buy"), {req.name}, false,

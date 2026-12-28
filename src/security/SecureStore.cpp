@@ -175,16 +175,23 @@ StringMap attributes(const QString &key)
 }
 
 // Items with our attributes, unlocked first if needed.
-QList<QDBusObjectPath> find(const QString &key)
+QList<QDBusObjectPath> find(const QString &key, bool *denied)
 {
+    *denied = false;
     const QDBusMessage r = call(QString::fromLatin1(kServicePath), kServiceIface, "SearchItems",
                                 {QVariant::fromValue(attributes(key))});
-    if (!ok(r) || r.arguments().size() < 2)
+    if (!ok(r) || r.arguments().size() < 2) {
+        *denied = true;
         return {};
+    }
     auto unlocked = qdbus_cast<QList<QDBusObjectPath>>(r.arguments().at(0));
     const auto locked = qdbus_cast<QList<QDBusObjectPath>>(r.arguments().at(1));
-    if (!locked.isEmpty() && unlock(locked))
-        unlocked += locked;
+    if (!locked.isEmpty()) {
+        if (unlock(locked))
+            unlocked += locked;
+        else
+            *denied = true;
+    }
     return unlocked;
 }
 
@@ -233,10 +240,13 @@ bool write(const QString &key, const QByteArray &secret, const QString &label)
     return prompt.path() == QLatin1String("/") || runPrompt(prompt);
 }
 
-std::optional<QByteArray> read(const QString &key)
+std::optional<QByteArray> read(const QString &key, bool *denied)
 {
     registerTypes();
-    const auto items = find(key);
+    bool locked = false;
+    const auto items = find(key, &locked);
+    if (denied)
+        *denied = locked;
     if (items.isEmpty())
         return std::nullopt;
     const auto session = openSession();
@@ -253,8 +263,10 @@ std::optional<QByteArray> read(const QString &key)
 bool remove(const QString &key)
 {
     registerTypes();
-    bool all = true;
-    for (const auto &item : find(key)) {
+    bool locked = false;
+    const auto items = find(key, &locked);
+    bool all = !locked;
+    for (const auto &item : items) {
         const QDBusMessage r = call(item.path(), kItemIface, "Delete");
         if (!ok(r)) {
             all = false;
@@ -295,7 +307,7 @@ bool write(const QString &key, const QByteArray &secret, const QString &label)
     return CredWriteW(&c, 0) != FALSE;
 }
 
-std::optional<QByteArray> read(const QString &key)
+std::optional<QByteArray> read(const QString &key, bool *)
 {
     PCREDENTIALW c = nullptr;
     if (!CredReadW(target(key).c_str(), CRED_TYPE_GENERIC, 0, &c) || !c)
@@ -306,7 +318,10 @@ std::optional<QByteArray> read(const QString &key)
     return out;
 }
 
-bool remove(const QString &key) { return CredDeleteW(target(key).c_str(), CRED_TYPE_GENERIC, 0) != FALSE; }
+bool remove(const QString &key)
+{
+    return CredDeleteW(target(key).c_str(), CRED_TYPE_GENERIC, 0) != FALSE || GetLastError() == ERROR_NOT_FOUND;
+}
 
 }  // namespace bdx::secure
 
@@ -352,7 +367,7 @@ bool write(const QString &key, const QByteArray &secret, const QString &label)
     return st == errSecSuccess;
 }
 
-std::optional<QByteArray> read(const QString &key)
+std::optional<QByteArray> read(const QString &key, bool *)
 {
     CFMutableDictionaryRef q = query(key);
     CFDictionarySetValue(q, kSecReturnData, kCFBooleanTrue);
@@ -383,7 +398,7 @@ bool remove(const QString &key)
 namespace bdx::secure {
 bool available() { return false; }
 bool write(const QString &, const QByteArray &, const QString &) { return false; }
-std::optional<QByteArray> read(const QString &) { return std::nullopt; }
-bool remove(const QString &) { return false; }
+std::optional<QByteArray> read(const QString &, bool *) { return std::nullopt; }
+bool remove(const QString &) { return true; }
 }  // namespace bdx::secure
 #endif

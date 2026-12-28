@@ -49,17 +49,21 @@ ColumnLayout {
                 Mono { text: "Height:"; color: Theme.textDim; font.pixelSize: 11 }
                 Mono { text: shell.wallet.daemonHeight > 0 ? App.fmtHeight(shell.wallet.daemonHeight) : "—"; color: Theme.green; font.bold: true; font.pixelSize: 11 }
             }
-            Row {
+            // Gives way when the window is narrow, so the wallet and network buttons stay on screen.
+            RowLayout {
                 spacing: 8
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
                 Rectangle {
-                    width: 7; height: 7; radius: 3.5
-                    anchors.verticalCenter: parent.verticalCenter
+                    implicitWidth: 7; implicitHeight: 7; radius: 3.5
                     color: App.usingLocalNode && !DaemonManager.synchronized ? Theme.amber
                          : !shell.wallet.connected ? Theme.red : shell.wallet.synchronized ? Theme.green : Theme.amber
                 }
                 Mono {
                     color: Theme.textDim
                     font.pixelSize: 11
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
                     text: App.nodeState === "probing" ? "Finding a node…"
                         : App.usingLocalNode && !DaemonManager.synchronized ? DaemonManager.statusText
                         : shell.wallet.connectionStatus === 2 ? "Node version mismatch"
@@ -74,7 +78,6 @@ ColumnLayout {
                           + (shell.wallet.syncSecondsLeft >= 0 ? " · " + App.fmtTimeLeft(shell.wallet.syncSecondsLeft) : "")
                 }
             }
-            Item { Layout.fillWidth: true }
             // Wallet switcher: the other wallets, a password (or fingerprint / Windows Hello) away.
             Rectangle {
                 id: walletChip

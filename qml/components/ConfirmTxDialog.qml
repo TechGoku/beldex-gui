@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import BeldexGui
 
@@ -7,6 +8,7 @@ BdxDialog {
     id: root
     property var tx: null
     property bool committing: false
+    closePolicy: committing ? Popup.NoAutoClose : Popup.CloseOnEscape   // stays until the result is known
     readonly property bool bdx: !tx || tx.unit === "BDX"
     // Settings › Security › "Approve every transaction": the password, or the OS check where quick unlock is on.
     readonly property bool needsApproval: Security.txApproval
@@ -55,7 +57,8 @@ BdxDialog {
     }
     onClosed: {
         approvePw.text = ""
-        Security.cancelBiometric()
+        // Locking has already cancelled this dialog's check; the one running now would be the lock screen's own.
+        if (!Security.locked) Security.cancelBiometric()
         Security.clearApproval()
         if (tx && !committing && WalletManager.wallet)
             WalletManager.wallet.discardTransaction(tx)

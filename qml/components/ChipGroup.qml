@@ -10,7 +10,8 @@ Item {
     property var current
     signal picked(var value)
 
-    implicitWidth: row.implicitWidth
+    // One line at its natural width; given less room, the chips wrap onto more lines.
+    implicitWidth: { let w = 1; for (let i = 0; i < chips.count; ++i) { const c = chips.itemAt(i); if (c) w += c.width - 1 } return w }
     implicitHeight: row.implicitHeight
     Accessible.role: Accessible.PageTabList
 
@@ -28,10 +29,10 @@ Item {
     property bool ready: false
     Timer { interval: 80; running: true; onTriggered: root.ready = true }
 
-    RowLayout {
+    Flow {
         id: row
-        anchors.fill: parent
-        spacing: 0
+        width: Math.max(root.width, 1)
+        spacing: -1   // neighbours share a border
         Repeater {
             id: chips
             model: root.model
@@ -47,8 +48,6 @@ Item {
                 border.width: 1
                 border.color: Theme.borderStrong
                 Behavior on color { ColorAnimation { duration: Theme.durFast } }
-                // collapse double borders between neighbours
-                Layout.leftMargin: index === 0 ? 0 : -1
                 Accessible.role: Accessible.PageTab
                 Accessible.name: label
                 Accessible.selected: active
@@ -79,8 +78,9 @@ Item {
         id: highlight
         visible: root.activeItem !== null
         x: root.activeItem ? root.activeItem.x : 0
+        y: root.activeItem ? root.activeItem.y : 0
         width: root.activeItem ? root.activeItem.width : 0
-        height: row.height
+        height: root.activeItem ? root.activeItem.height : 0
         color: Theme.greenDim
         border.width: 1
         border.color: Theme.green

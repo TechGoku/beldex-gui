@@ -8,6 +8,9 @@
 #include <QQmlEngine>
 #include <QTimer>
 
+#include <functional>
+#include <optional>
+
 class QNetworkAccessManager;
 
 // Runs and watches a local beldexd (like monero-gui's DaemonManager), and probes remote nodes.
@@ -74,7 +77,9 @@ public:
     // extraArgs: e.g. ["--add-peer", "1.2.3.4:29090", "--prune-blockchain"].
     Q_INVOKABLE void start(int netType, const QString &dataDir = {}, const QStringList &extraArgs = {});
     Q_INVOKABLE void stop();
-    Q_INVOKABLE void probe(const QString &address, int netType);
+    // `hasLogin`: the node wants a login the probe doesn't send. Its "401 Unauthorized" then counts as an answer (the
+    // wallet connects with the login; a wrong network is refused there).
+    Q_INVOKABLE void probe(const QString &address, int netType, bool hasLogin = false);
     Q_INVOKABLE QString defaultDataDir(int netType) const;
 
     // Called on app exit: stop a node we started, waiting up to `ms`.
@@ -91,7 +96,8 @@ signals:
 private:
     void poll();
     void postRpc(const QString &address, const QString &method, std::function<void(bool ok, const QJsonObject &result)> done,
-                 int timeoutMs = 4000);
+                 int timeoutMs = 4000, bool *unauthorized = nullptr);
+    bool stopping() const;   // our beldexd was asked to exit and hasn't yet
     void setRunning(bool running);
     QString findBinary() const;
     QString lastLogError() const;
@@ -105,6 +111,19 @@ private:
     QTimer m_poll;
     int m_net = 0;
     bool m_running = false, m_starting = false, m_announced = false;
+    // One start at a time: a start asked for while the previous beldexd is still exiting waits for it.
+    struct Start {
+        int net = 0;
+        QString binary, dataDir;
+        QStringList args;
+        bool operator==(const Start &o) const
+        {
+            return net == o.net && binary == o.binary && dataDir == o.dataDir && args == o.args;
+        }
+    };
+    std::optional<Start> m_next;      // to start once m_proc has exited
+    std::optional<Start> m_started;   // what m_proc was started with
+    quint64 m_generation = 0;         // replies to requests made before a start or stop are ignored
     bool m_adopted = false;   // a node this app started in an earlier run is answering; stop it like our own
 #ifdef Q_OS_WIN
     void *m_job = nullptr;    // job object that kills beldexd if the app dies

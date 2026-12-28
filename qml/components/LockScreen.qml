@@ -39,7 +39,7 @@ Popup {
     }
 
     function submit() {
-        if (pw.text.length === 0 || Security.checking) return
+        if (Security.checking) return   // an empty password is right for a wallet that has none yet
         message.text = ""
         Security.cancelBiometric()   // the password was typed instead
         const p = pw.text
@@ -119,7 +119,7 @@ Popup {
             BdxButton {
                 text: Security.checking ? "Checking…" : "Unlock"
                 variant: "primary"
-                enabled: pw.text.length > 0 && !Security.checking
+                enabled: !Security.checking
                 Layout.fillWidth: true
                 onClicked: root.submit()
             }

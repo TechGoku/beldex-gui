@@ -194,6 +194,7 @@ public:
     virtual QString attribute(const QString &key) const = 0;
     virtual quint64 refreshFromHeight() const = 0;
     virtual void startRefresh() = 0;
+    virtual bool refreshEnabled() const { return false; }   // started and not paused: a scan may begin at any moment
     virtual void pauseRefresh() = 0;
     virtual void refreshAsync() = 0;
     virtual void rescanAsync() = 0;

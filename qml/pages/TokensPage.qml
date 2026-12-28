@@ -263,16 +263,13 @@ BdxPage {
                 title: "Sweep"
                 Layout.fillWidth: true
                 Caption { text: "What" }
-                Flow {
+                ChipGroup {
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1   // wraps to the width it gets instead of asking for one long row
-                    spacing: 0
-                    ChipGroup {
-                        current: page.sweepWhat
-                        model: [{ value: "bdx", label: "BDX only" }, { value: "all", label: "BDX + all tokens" }]
-                               .concat(page.w.tokens.map(t => ({ value: t.tokenId, label: t.ticker })))
-                        onPicked: v => page.sweepWhat = v
-                    }
+                    current: page.sweepWhat
+                    model: [{ value: "bdx", label: "BDX only" }, { value: "all", label: "BDX + all tokens" }]
+                           .concat(page.w.tokens.map(t => ({ value: t.tokenId, label: t.ticker })))
+                    onPicked: v => page.sweepWhat = v
                 }
                 BdxTextField {
                     id: sweepTo

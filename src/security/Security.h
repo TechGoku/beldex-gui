@@ -126,6 +126,8 @@ signals:
     void checkingChanged();
     void autoLockMinutesChanged();
     void nodePasswordChanged();
+    void nodePasswordLoaded();               // read from the credential store at start (it may take a while)
+    void nodePasswordStored(bool ok);        // setNodePassword reached the credential store, or not
     void unlockFailed(const QString &message);
     void passwordMissing();
     void quickUnlockChanged(const QString &walletPath, bool enabled, const QString &message);
@@ -154,7 +156,12 @@ private:
     void grantApproval(const QString &walletPath);
     void confirmPresence(const QString &reason, std::function<void()> confirmed);
 
-    QThreadPool m_pool;          // credential store + password checks: one at a time, off the GUI thread
+    QThreadPool m_pool;          // credential store: one call at a time, off the GUI thread
+    // Password checks, apart from the store: a slow keyring, or its unlock prompt (up to two minutes), must not hold up
+    // unlocking, approving a transaction or asking for a missing password.
+    QThreadPool m_checkPool;
+    quint64 m_approvalGeneration = 0;   // a check started for an earlier request grants nothing
+    bool m_lockWhenOpened = false;      // the computer went to sleep while a wallet was opening
     QTimer m_idle;
     int m_autoLockMinutes = 5;
     bool m_txApproval = true;

@@ -18,6 +18,7 @@
 #include <QtConcurrent>
 
 #include <cmath>
+#include <utility>
 
 #if defined(Q_OS_WIN)
 #include <QAbstractNativeEventFilter>
@@ -93,6 +94,7 @@ Security::Security(QObject *parent) : QObject(parent), m_bio(new BiometricAuth(t
     s_instance = this;
     m_pool.setMaxThreadCount(1);
     m_pool.setExpiryTimeout(-1);
+    m_checkPool.setMaxThreadCount(1);
 
     m_idle.setSingleShot(true);
     connect(&m_idle, &QTimer::timeout, this, &Security::lock);
@@ -113,6 +115,8 @@ Security::Security(QObject *parent) : QObject(parent), m_bio(new BiometricAuth(t
             clearApproval();       // an approval belongs to the wallet it was given for
             if (!WalletManager::instance()->walletOpen())
                 setLocked(false);  // the lock belongs to an open wallet
+            else if (m_screenSaverActive || std::exchange(m_lockWhenOpened, false))
+                setLocked(true);   // the screen was locked, or the computer slept, while it was opening
             resetIdle();
         });
 
@@ -144,6 +148,7 @@ Security::Security(QObject *parent) : QObject(parent), m_bio(new BiometricAuth(t
                     if (m_nodePassword.isEmpty() && !c.nodePassword.isEmpty()) {
                         m_nodePassword = c.nodePassword;
                         emit nodePasswordChanged();
+                        emit nodePasswordLoaded();
                     }
                     bdx::secure::wipe(c.nodePassword);
                 });
@@ -152,6 +157,7 @@ Security::Security(QObject *parent) : QObject(parent), m_bio(new BiometricAuth(t
 
 Security::~Security()
 {
+    m_checkPool.waitForDone();
     m_pool.waitForDone();
     bdx::secure::wipe(m_nodePassword);
     s_instance = nullptr;
@@ -282,14 +288,16 @@ void Security::unlockWithPassword(const QString &password)
     }
     beginCheck();
     auto pw = std::make_shared<QString>(password);
-    async<bool>(&m_pool, this,
+    async<bool>(&m_checkPool, this,
                 [path, pw] {
                     const bool ok = WalletManager::instance()->verifyWalletPassword(path, *pw);
                     bdx::secure::wipe(*pw);
                     return ok;
                 },
-                [this](bool ok) {
+                [this, path](bool ok) {
                     endCheck();
+                    if (openWalletPath() != path)
+                        return;   // another wallet is open by now: this password says nothing about it
                     if (ok) {
                         setLocked(false);
                         resetIdle();
@@ -329,7 +337,7 @@ void Security::checkPasswordMissing()
     const QString path = openWalletPath();
     if (path.isEmpty())
         return;
-    async<bool>(&m_pool, this, [path] { return WalletManager::instance()->verifyWalletPassword(path, QString()); },
+    async<bool>(&m_checkPool, this, [path] { return WalletManager::instance()->verifyWalletPassword(path, QString()); },
                 [this, path](bool empty) {
                     if (empty && openWalletPath() == path)
                         emit passwordMissing();
@@ -380,8 +388,12 @@ void Security::onScreenSaverActive(bool active)
 
 void Security::onPrepareForSleep(bool sleeping)
 {
-    if (sleeping)
-        lock();
+    if (!sleeping)
+        return;
+    auto *wm = WalletManager::instance();
+    if (openWalletPath().isEmpty() && wm && wm->busy())
+        m_lockWhenOpened = true;
+    lock();
 }
 
 // --- quick unlock ---------------------------------------------------------------------------------------------------
@@ -437,9 +449,14 @@ void Security::enableQuickUnlock(const QString &walletPath, const QString &passw
 void Security::disableQuickUnlock(const QString &walletPath)
 {
     const QString key = walletKey(walletPath);
-    QSettings().remove(QString::fromLatin1(kQuickUnlockGroup) + QLatin1Char('/') + key.mid(16));
     async<bool>(&m_pool, this, [key] { return bdx::secure::remove(key); },
-                [this, walletPath](bool) { emit quickUnlockChanged(walletPath, false, QString()); });
+                [this, walletPath, key](bool removed) {
+                    // Off only once the password is really gone (a locked keyring can refuse).
+                    if (removed)
+                        QSettings().remove(QString::fromLatin1(kQuickUnlockGroup) + QLatin1Char('/') + key.mid(16));
+                    emit quickUnlockChanged(walletPath, !removed,
+                                            removed ? QString() : tr("The stored password could not be removed. Unlock the system keyring and try again"));
+                });
 }
 
 void Security::quickUnlock(const QString &walletPath, const QString &purpose, int netType)
@@ -459,16 +476,17 @@ void Security::quickUnlock(const QString &walletPath, const QString &purpose, in
         }
         beginCheck();
         struct Got {
-            int state = 0;  // 0 ok, 1 not stored, 2 stale (password changed since)
+            int state = 0;  // 0 ok, 1 not stored, 2 stale (password changed since), 3 the keyring stayed locked
             QString password;
         };
         const QString key = walletKey(walletPath);
         async<Got>(&m_pool, this,
                    [walletPath, key] {
                        Got g;
-                       auto v = bdx::secure::read(key);
+                       bool denied = false;
+                       auto v = bdx::secure::read(key, &denied);
                        if (!v) {
-                           g.state = 1;
+                           g.state = denied ? 3 : 1;
                            return g;
                        }
                        g.password = QString::fromUtf8(*v);
@@ -482,6 +500,10 @@ void Security::quickUnlock(const QString &walletPath, const QString &purpose, in
                    },
                    [this, walletPath, purpose, netType, key](Got g) {
                        endCheck();
+                       if (g.state == 3) {
+                           emit quickUnlockFailed(tr("The system keyring is locked. Unlock it, or use the password"));
+                           return;
+                       }
                        if (g.state != 0) {
                            QSettings().remove(QString::fromLatin1(kQuickUnlockGroup) + QLatin1Char('/') + key.mid(16));
                            emit quickUnlockChanged(walletPath, false, QString());
@@ -519,6 +541,7 @@ void Security::grantApproval(const QString &walletPath)
 
 void Security::clearApproval()
 {
+    ++m_approvalGeneration;   // also voids a check still running for the transaction that is gone
     m_approvedPath.clear();
     m_approvalDeadline = QDeadlineTimer(0);   // already expired
 }
@@ -539,14 +562,16 @@ void Security::approveWithPassword(const QString &password)
     }
     beginCheck();
     auto pw = std::make_shared<QString>(password);
-    async<bool>(&m_pool, this,
+    async<bool>(&m_checkPool, this,
                 [path, pw] {
                     const bool ok = WalletManager::instance()->verifyWalletPassword(path, *pw);
                     bdx::secure::wipe(*pw);
                     return ok;
                 },
-                [this, path](bool ok) {
+                [this, path, gen = m_approvalGeneration](bool ok) {
                     endCheck();
+                    if (gen != m_approvalGeneration)
+                        return;   // asked for a transaction that was cancelled meanwhile
                     if (!ok)
                         emit approvalFailed(tr("Wrong password"));
                     else if (openWalletPath() != path || m_locked)
@@ -571,7 +596,7 @@ void Security::confirmPresence(const QString &reason, std::function<void()> conf
         m_bioCancelling = false;
         m_bioPrompt.clear();
         emit biometricStateChanged();
-        if (ok)
+        if (ok && !cancelled)
             confirmed();
         else if (!cancelled)
             emit biometricFailed(msg);
@@ -600,7 +625,9 @@ void Security::approveWithBiometric()
         emit approvalFailed(tr("The wallet is locked or was closed"));
         return;
     }
-    confirmPresence(tr("Approve a Beldex transaction"), [this, path] {
+    confirmPresence(tr("Approve a Beldex transaction"), [this, path, gen = m_approvalGeneration] {
+        if (gen != m_approvalGeneration)
+            return;
         if (openWalletPath() == path && !m_locked)
             grantApproval(path);
         else
@@ -630,7 +657,7 @@ void Security::setUseBiometric(bool on, const QString &password)
     }
     beginCheck();
     auto pw = std::make_shared<QString>(password);
-    async<bool>(&m_pool, this,
+    async<bool>(&m_checkPool, this,
                 [path, pw] {
                     const bool ok = WalletManager::instance()->verifyWalletPassword(path, *pw);
                     bdx::secure::wipe(*pw);
@@ -663,7 +690,7 @@ void Security::disableTxApproval(const QString &password)
         return;
     beginCheck();
     auto pw = std::make_shared<QString>(password);
-    async<bool>(&m_pool, this,
+    async<bool>(&m_checkPool, this,
                 [path, pw] {
                     const bool ok = WalletManager::instance()->verifyWalletPassword(path, *pw);
                     bdx::secure::wipe(*pw);
@@ -714,7 +741,7 @@ void Security::setNodePassword(const QString &password)
                     bdx::secure::wipe(*pw);
                     return ok;
                 },
-                [](bool) {});
+                [this](bool ok) { emit nodePasswordStored(ok); });
 }
 
 void Security::setTitleBarDark(bool dark)

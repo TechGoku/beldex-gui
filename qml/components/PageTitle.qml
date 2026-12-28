@@ -15,6 +15,8 @@ ColumnLayout {
         color: Theme.text
         font.family: Theme.display
         font.pixelSize: Theme.fontTitle
+        fontSizeMode: Text.HorizontalFit   // a long title shrinks beside its buttons before it is cut
+        minimumPixelSize: 18
         font.letterSpacing: 1.6
         font.capitalization: Font.AllUppercase
         renderType: Text.NativeRendering

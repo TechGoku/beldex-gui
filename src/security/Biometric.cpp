@@ -204,6 +204,7 @@ void BiometricAuth::finish(bool ok, const QString &message)
 #include <QtConcurrent>
 
 #include <atomic>
+#include <memory>
 #include <string>
 
 #include <inspectable.h>
@@ -271,27 +272,20 @@ template <typename T> bool factory(const GUID &iid, Com<T> &out)
     return SUCCEEDED(RoGetActivationFactory(cls.h, iid, out.putVoid()));
 }
 
-// Polls an async operation until it ends (worker thread only). `shared` lets cancel() reach it meanwhile.
-bool waitFor(IAsyncOpEnum *op, int *result, std::atomic<IAsyncInfoAbi *> *shared, int maxMs)
+// Polls an async operation until it ends (worker thread only). `cancelled` ends it early and closes its prompt.
+bool waitFor(IAsyncOpEnum *op, int *result, const std::atomic<bool> *cancelled, int maxMs)
 {
     Com<IAsyncInfoAbi> info;
     if (FAILED(op->QueryInterface(kIidAsyncInfo, info.putVoid())))
         return false;
-    if (shared) {
-        info->AddRef();
-        shared->store(info.p);
-    }
     int st = kStarted;
     for (int waited = 0; SUCCEEDED(info->get_Status(&st)) && st == kStarted; waited += 100) {
-        if (waited >= maxMs) {
-            info->Cancel();   // closes a prompt nobody answered
+        if (waited >= maxMs || (cancelled && *cancelled)) {
+            info->Cancel();   // closes the prompt
             break;
         }
         Sleep(100);
     }
-    if (shared)
-        if (IAsyncInfoAbi *mine = shared->exchange(nullptr))
-            mine->Release();
     return st == kCompleted && SUCCEEDED(op->GetResults(result));
 }
 
@@ -310,7 +304,8 @@ QString resultText(int r)
 }  // namespace
 
 struct BiometricAuth::Impl {
-    std::atomic<IAsyncInfoAbi *> pending{nullptr};
+    // One per request, shared with its worker thread, which may outlive this object when the app quits.
+    std::shared_ptr<std::atomic<bool>> cancelled;
 };
 
 bool BiometricAuth::available(QString *name)
@@ -351,10 +346,12 @@ void BiometricAuth::verify(const QString &reason)
     if (w)
         owner = reinterpret_cast<HWND>(w->winId());
     const std::wstring msg = reason.toStdWString();
-    std::atomic<IAsyncInfoAbi *> *shared = &d->pending;
-    auto fut = QtConcurrent::run([msg, owner, shared]() -> int {
+    d->cancelled = std::make_shared<std::atomic<bool>>(false);
+    auto fut = QtConcurrent::run([msg, owner, cancelled = d->cancelled]() -> int {
         RoInitialize(RO_INIT_MULTITHREADED);
         HStr m(msg);
+        if (*cancelled)
+            return kCanceled;   // before the prompt was up
         Com<IAsyncOpEnum> op;
         Com<IUserConsentVerifierInteropAbi> interop;
         if (owner && factory(kIidInterop, interop))
@@ -365,7 +362,7 @@ void BiometricAuth::verify(const QString &reason)
                 return -1;
         }
         int r = -1;
-        return waitFor(op.p, &r, shared, 120000) ? r : kCanceled;
+        return waitFor(op.p, &r, cancelled.get(), 120000) && !*cancelled ? r : kCanceled;
     });
     auto *watcher = new QFutureWatcher<int>(this);
     connect(watcher, &QFutureWatcher<int>::finished, this, [this, watcher] {
@@ -378,11 +375,9 @@ void BiometricAuth::verify(const QString &reason)
 
 void BiometricAuth::cancel()
 {
-    // WinRT async operations are agile: Cancel() may be called from this thread. It closes the Hello prompt.
-    if (IAsyncInfoAbi *info = d ? d->pending.exchange(nullptr) : nullptr) {
-        info->Cancel();
-        info->Release();
-    }
+    // The worker sees it within 100 ms, closes the Hello prompt and ends the check (finished() follows).
+    if (d && d->cancelled)
+        *d->cancelled = true;
 }
 
 void BiometricAuth::finish(bool ok, const QString &message)

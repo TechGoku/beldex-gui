@@ -8,7 +8,11 @@ ScrollBar {
     id: bar
     property bool alwaysShown: false
     readonly property bool needed: size < 1.0
-    readonly property bool shown: needed && (alwaysShown || active || hovered || pressed)
+    // SmoothScroll moves the content itself, which doesn't make the bar "active": show it while the position changes.
+    property bool recent: false
+    onPositionChanged: { recent = true; recentTimer.restart() }
+    readonly property Timer recentTimer: Timer { interval: 800; onTriggered: bar.recent = false }
+    readonly property bool shown: needed && (alwaysShown || active || recent || hovered || pressed)
 
     policy: needed ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
     padding: 2

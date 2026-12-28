@@ -14,6 +14,7 @@
 #include <QSet>
 #include <QVariant>
 
+#include <atomic>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -311,6 +312,7 @@ private:
     bdx::ConnStatus m_conn = bdx::ConnStatus::Disconnected;
     quint64 m_height = 0, m_daemonHeight = 0, m_restoreHeight = 0, m_syncStartHeight = 0;
     bool m_synced = false;
+    std::atomic<bool> m_committing{false};  // a transaction is being sent: closing must not cut its request short
     std::deque<std::pair<qint64, quint64>> m_rateSamples;  // (ms, height) over the last minute
     QElapsedTimer m_rateClock;
     double m_syncSecondsLeft = -1;

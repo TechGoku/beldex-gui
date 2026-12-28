@@ -27,8 +27,13 @@ BdxPage {
         for (const f of [nameField, bchat, walletAddr, belnet, eth, owner, backup]) f.text = ""
     }
     function fields() {
-        return { name: nameField.text, years: page.years, owner: owner.text, backupOwner: backup.text,
+        const all = { name: nameField.text, years: page.years, owner: owner.text, backupOwner: backup.text,
                  bchat: bchat.text, wallet: walletAddr.text, belnet: belnet.text, eth: eth.text }
+        // An update sends only what changed: the chain refuses a field set to the value it already has.
+        if (editing)
+            for (const k of ["backupOwner", "bchat", "wallet", "belnet", "eth"])
+                if (all[k].trim() === (editing[k] || "")) all[k] = ""
+        return all
     }
 
     GridLayout {
@@ -66,15 +71,15 @@ BdxPage {
                             Layout.fillWidth: true
                             spacing: 12
                             Mono {
-                                text: rec.modelData.name
+                                text: rec.modelData.name || "(name not known to this wallet)"
                                 color: Theme.green
                                 font.pixelSize: 16
                                 font.bold: true
                                 elide: Text.ElideRight
                                 Layout.fillWidth: true
                             }
-                            BdxButton { compact: true; text: "Update"; onClicked: page.startUpdate(rec.modelData) }
-                            BdxButton { compact: true; text: "Renew 1y"; variant: "accent"; onClicked: page.w.renewBns(rec.modelData.name, "1y") }
+                            BdxButton { compact: true; text: "Update"; enabled: rec.modelData.name.length > 0 && !page.w.busy; onClicked: page.startUpdate(rec.modelData) }
+                            BdxButton { compact: true; text: "Renew 1y"; variant: "accent"; enabled: rec.modelData.name.length > 0 && !page.w.busy; onClicked: page.w.renewBns(rec.modelData.name, "1y") }
                         }
                         Mono {
                             text: "Expires ≈ " + App.heightToDate(rec.modelData.expirationHeight) + "  ·  block " + App.fmtHeight(rec.modelData.expirationHeight)

@@ -81,8 +81,27 @@ QtObject {
     // 0.1.x kept the node's RPC password in the settings file in plain text: move it to the system keyring.
     Component.onCompleted: {
         if (settings.nodePassword.length > 0) {
+            _migratingNodePassword = true
             Security.setNodePassword(settings.nodePassword)
-            settings.nodePassword = ""
+        }
+    }
+    property bool _migratingNodePassword: false
+    property Connections _securityEvents: Connections {
+        target: Security
+        function onNodePasswordStored(ok) {
+            if (app._migratingNodePassword) {
+                app._migratingNodePassword = false
+                app.settings.nodePassword = ""   // never left in plain text
+            }
+            if (!ok && Security.nodePassword.length > 0)
+                app.toast("The node's RPC password could not be saved in the system keyring. It is kept until the app closes.", "info")
+        }
+        // The keyring can answer after a wallet has already connected (its unlock prompt): log in to the node again.
+        function onNodePasswordLoaded() {
+            const w = WalletManager.wallet
+            if (w && app.settings.nodeUser.length > 0 && !app.usingLocalNode && app.nodeState !== "probing"
+                    && w.daemonAddress === app.nodeFor(w.netType))
+                app.connectWallet()
         }
     }
 
@@ -161,7 +180,11 @@ QtObject {
         }
         _candidates = list
         nodeState = "probing"
-        DaemonManager.probe(_candidates[0], w.netType)
+        _probeNext()
+    }
+    function _probeNext() {
+        const a = _candidates[0]
+        DaemonManager.probe(a, _connectNet, a === nodeFor(_connectNet) && settings.nodeUser.length > 0)
     }
 
     function _localNodeArgs(net) {
@@ -211,7 +234,10 @@ QtObject {
             console.info("node probe:", message)
             app._candidates = app._candidates.slice(1)
             if (app._candidates.length > 0) {
-                DaemonManager.probe(app._candidates[0], app._connectNet)
+                // Leaving the user's own node for a public one is worth saying.
+                if (address === app.nodeFor(app._connectNet) && app.publicNodesFor(app._connectNet).indexOf(address) < 0)
+                    app.toast(message + " · using a public node", "info")
+                app._probeNext()
             } else if (app.nodeModeFor(app._connectNet) !== "remote") {
                 app.nodeState = ""
                 app.toast(app.nodeModeFor(app._connectNet) === "hybrid"

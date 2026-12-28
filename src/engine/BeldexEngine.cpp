@@ -17,6 +17,7 @@
 #include <QMutex>
 
 #include <algorithm>
+#include <atomic>
 #include <set>
 
 namespace bdx {
@@ -49,17 +50,24 @@ NetType fromNet(::Wallet::NetworkType n)
 // ---------------------------------------------------------------------------------------------
 class BeldexPendingTx final : public IPendingTx {
 public:
-    BeldexPendingTx(BWallet *w, ::Wallet::PendingTransaction *tx) : m_wallet(w), m_tx(tx) {}
-    ~BeldexPendingTx() override
+    // Made on the wallet's worker thread. The amounts are read here, once: core's amount() takes the refresh lock and
+    // asks the node for its hard fork on every call, which froze the confirm dialog when the node was slow.
+    explicit BeldexPendingTx(::Wallet::PendingTransaction *tx) : m_tx(tx)
     {
-        if (m_tx)
-            m_wallet->disposeTransaction(m_tx);
+        if (m_tx && m_tx->good()) {
+            m_amount = m_tx->amount();
+            m_fee = m_tx->fee();
+            m_count = m_tx->txCount();
+        }
     }
+    // Deleted directly (that is all core's disposeTransaction does): it may outlive the wallet it was made for, when
+    // the wallet is closed with a transaction still pending.
+    ~BeldexPendingTx() override { delete m_tx; }
     bool ok() const override { return m_tx && m_tx->good(); }
     QString errorString() const override { return m_tx ? q(m_tx->status().second) : QStringLiteral("no transaction"); }
-    quint64 amount() const override { return m_tx ? m_tx->amount() : 0; }
-    quint64 fee() const override { return m_tx ? m_tx->fee() : 0; }
-    quint64 txCount() const override { return m_tx ? m_tx->txCount() : 0; }
+    quint64 amount() const override { return m_amount; }
+    quint64 fee() const override { return m_fee; }
+    quint64 txCount() const override { return m_count; }
     QStringList txids() const override
     {
         QStringList out;
@@ -71,8 +79,8 @@ public:
     bool commit(bool flash) override { return m_tx && m_tx->commit("", false, flash); }
 
 private:
-    BWallet *m_wallet;
     ::Wallet::PendingTransaction *m_tx;
+    quint64 m_amount = 0, m_fee = 0, m_count = 0;
 };
 
 // Bridges ::Wallet::WalletListener (called on the wallet's refresh thread) to IWalletListener.
@@ -144,8 +152,17 @@ public:
     bool setAttribute(const QString &k, const QString &v) override { return m_w->setCacheAttribute(s(k), s(v)); }
     QString attribute(const QString &k) const override { return q(m_w->getCacheAttribute(s(k))); }
     quint64 refreshFromHeight() const override { return m_w->getRefreshFromBlockHeight(); }
-    void startRefresh() override { m_w->startRefresh(); }
-    void pauseRefresh() override { m_w->pauseRefresh(); }
+    void startRefresh() override
+    {
+        m_refreshOn = true;
+        m_w->startRefresh();
+    }
+    bool refreshEnabled() const override { return m_refreshOn; }
+    void pauseRefresh() override
+    {
+        m_refreshOn = false;
+        m_w->pauseRefresh();
+    }
     void refreshAsync() override { m_w->refreshAsync(); }
     void rescanAsync() override { m_w->rescanBlockchainAsync(); }
     bool synchronized() const override { return m_w->synchronized(); }
@@ -308,10 +325,12 @@ public:
     {
         std::vector<BnsRecord> out;
         std::unique_ptr<std::vector<::Wallet::bnsInfo>> list{m_w->MyBns()};
+        // Core writes "(none)" for a field that isn't set (and for a name this wallet doesn't know).
+        auto field = [](const std::string &v) { return v == "(none)" ? QString() : q(v); };
         if (list)
             for (const auto &b : *list)
-                out.push_back({q(b.name), q(b.name_hash), q(b.owner), q(b.backup_owner), q(b.value_bchat),
-                               q(b.value_wallet), q(b.value_belnet), q(b.value_eth_addr), b.update_height,
+                out.push_back({field(b.name), q(b.name_hash), field(b.owner), field(b.backup_owner), field(b.value_bchat),
+                               field(b.value_wallet), field(b.value_belnet), field(b.value_eth_addr), b.update_height,
                                b.expiration_height});
         return out;
     }
@@ -372,7 +391,7 @@ public:
 private:
     std::unique_ptr<IPendingTx> wrap(::Wallet::PendingTransaction *tx)
     {
-        return std::make_unique<BeldexPendingTx>(m_w, tx);
+        return std::make_unique<BeldexPendingTx>(tx);
     }
     StakeUnlockResult unlockResult(::Wallet::StakeUnlockResult *r, bool withTx)
     {
@@ -389,6 +408,7 @@ private:
         return out;
     }
 
+    std::atomic<bool> m_refreshOn{false};
     BWallet *m_w;
     ListenerBridge m_listener;
 };
@@ -444,7 +464,14 @@ public:
         auto *bw = static_cast<BeldexWallet *>(w.get())->raw();
         w->setListener(nullptr);
         w.reset();  // detaches the listener bridge before the wallet goes away
-        return m_mgr->closeWallet(bw, store);
+        if (m_mgr->closeWallet(bw, store))
+            return true;
+        // Saving failed (disk full, folder gone…). Core then keeps the wallet and its file lock, so close it without
+        // saving, or it couldn't be opened again until the app restarts. The caller reports the reason.
+        m_error = q(m_mgr->errorString());
+        if (store)
+            m_mgr->closeWallet(bw, false);
+        return false;
     }
     bool verifyPassword(const QString &keysFile, const QString &pw) override
     {

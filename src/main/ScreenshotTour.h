@@ -536,6 +536,22 @@ public:
         });
         step(500, [app] { app("setNodeModeFor", 1, QStringLiteral("hybrid")); app("connectWallet"); });
         waitStep(30, "hybrid again: beldexd started again", [dm] { return dm->ownsProcess(); });
+        waitStep(40, "it answers", [dm] { return dm->running(); });
+        // Off and straight on again, while the old process is still exiting: a new one must follow it.
+        auto pid = std::make_shared<QByteArray>();
+        auto readPid = [] {
+            QFile f(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/beldexd-testnet.pid"));
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        };
+        step(500, [app, pid, readPid] {
+            *pid = readPid();
+            app("setNodeModeFor", 1, QStringLiteral("remote")); app("connectWallet");
+            app("setNodeModeFor", 1, QStringLiteral("hybrid")); app("connectWallet");
+        });
+        waitStep(60, "off and on again: a new beldexd runs", [dm, pid, readPid] {
+            const QByteArray now = readPid();
+            return dm->running() && !now.isEmpty() && now != *pid;
+        });
         step(1000, [this] {
             if (qEnvironmentVariableIsSet("BELDEX_GUI_TOUR_HOLD")) {
                 qInfo("tour: holding (kill me)");
@@ -605,7 +621,7 @@ public:
     {
         const QString dir = tourWalletDir();
         const QString pw1 = QStringLiteral("violet-orbit-lantern-42"), pw2 = QStringLiteral("amber-quiet-harbor-77");
-        struct State { QString path, addr, seed, otherSeed, notice, tone; int errors = 0; };
+        struct State { QString path, addr, seed, viewKey, otherSeed, notice, tone; QByteArray addrFile; int errors = 0; };
         auto st = std::make_shared<State>();
         connect(&m_mgr, &WalletManager::walletNotice, this, [st](const QString &m, const QString &t) { st->notice = m; st->tone = t; });
         connect(&m_mgr, &WalletManager::walletError, this, [st](const QString &) { ++st->errors; });
@@ -649,7 +665,10 @@ public:
             auto *w = m_mgr.wallet();
             st->path = w->path();
             st->addr = w->primaryAddress();
-            connect(w, &Wallet::secretsReady, this, [st](const QVariantMap &m) { st->seed = m.value("seed").toString(); },
+            connect(w, &Wallet::secretsReady, this, [st](const QVariantMap &m) {
+                        st->seed = m.value("seed").toString();
+                        st->viewKey = m.value("secretViewKey").toString();
+                    },
                     Qt::SingleShotConnection);
             w->requestSecrets(pw1);
         });
@@ -724,6 +743,51 @@ public:
         step(300, [this, st, pw2, forgotten] {
             check(!m_mgr.wallet(), "no wallet opened");
             check(m_mgr.verifyWalletPassword(st->path, pw2) && forgotten() == 0, "old wallet put back intact");
+        });
+
+        // 2b. Only the view key: the address matches, but the new wallet can't spend, so the old files must stay. Deleting
+        // the view-only wallet then leaves just the set-aside files, and listing the wallets gives them their name back
+        // (the same thing rescues a recovery cut off by a crash).
+        auto backAgain = [this, st, dir, pw2, forgotten](const char *what) {
+            check(m_mgr.deleteWallet(st->path, false).isEmpty(), "the stand-in wallet is deleted");
+            m_mgr.knownWallets(dir, {});
+            check(m_mgr.verifyWalletPassword(st->path, pw2) && forgotten() == 0, what);
+        };
+        step(300, [this, st, dir, pw1] {
+            st->tone.clear();
+            check(m_mgr.setAsideWallet(st->path).isEmpty(), "set aside for a view-only restore");
+            m_mgr.restoreFromKeys(dir, QStringLiteral("rtest"), pw1, 1, 0, st->addr, st->viewKey, QString());
+        });
+        waitStep(40, "view-only wallet opens", [this] { return m_mgr.wallet() != nullptr; });
+        step(500, [this, st, forgotten] {
+            check(m_mgr.wallet()->watchOnly() && m_mgr.wallet()->primaryAddress() == st->addr, "it is view-only, same address");
+            check(st->tone == QStringLiteral("info") && forgotten() >= 2, "the full wallet's files are kept, and the user is told");
+            m_mgr.closeWallet();
+        });
+        waitStep(20, "view-only wallet closed", closed);
+        step(300, [backAgain] { backAgain("the full wallet is back under its name"); });
+        // 2c. No .address.txt: nothing to compare with, so a wrong seed must not send the old wallet to the trash.
+        step(300, [this, st, dir, pw1] {
+            QFile a(st->path + QStringLiteral(".address.txt"));
+            if (a.open(QIODevice::ReadOnly))
+                st->addrFile = a.readAll();
+            a.close();
+            a.remove();
+            st->tone.clear();
+            check(m_mgr.setAsideWallet(st->path).isEmpty(), "set aside without an address file");
+            m_mgr.restoreFromSeed(dir, QStringLiteral("rtest"), pw1, st->otherSeed, 1, 0, {});
+        });
+        waitStep(40, "another wallet opens", [this] { return m_mgr.wallet() != nullptr; });
+        step(500, [this, st, forgotten] {
+            check(st->tone == QStringLiteral("info") && forgotten() >= 1, "unknown address: old files kept, user told");
+            m_mgr.closeWallet();
+        });
+        waitStep(20, "other wallet closed again", closed);
+        step(300, [backAgain, st] {
+            backAgain("the old wallet is back");
+            QFile a(st->path + QStringLiteral(".address.txt"));
+            if (a.open(QIODevice::WriteOnly))
+                a.write(st->addrFile);
         });
 
         // 3. Another wallet's seed: it opens, but the old files are kept.

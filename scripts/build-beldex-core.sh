@@ -59,13 +59,19 @@ echo "==> Initialising Beldex core submodules"
 git -C "$SRC" submodule update --init --recursive --depth 1
 
 # Local fixes to Beldex core that beldex-gui relies on (each one is also meant for upstream).
-for p in "$ROOT"/scripts/patches/*.patch; do
-    [ -e "$p" ] || continue
-    if git -C "$SRC" apply --reverse --check "$p" 2>/dev/null; then
-        echo "==> Patch already applied: $(basename "$p")"
+# They stack: a later one may change lines an earlier one added, and then only the newest applied patch can be
+# recognised by reversing it. So look for that one from the end; it and everything before it are in place.
+PATCHES=("$ROOT"/scripts/patches/*.patch)
+applied=0
+for ((i = ${#PATCHES[@]}; i > 0; --i)); do
+    if git -C "$SRC" apply --reverse --check "${PATCHES[i-1]}" 2>/dev/null; then applied=$i; break; fi
+done
+for ((i = 0; i < ${#PATCHES[@]}; ++i)); do
+    if [ "$i" -lt "$applied" ]; then
+        echo "==> Patch already applied: $(basename "${PATCHES[i]}")"
     else
-        echo "==> Applying patch: $(basename "$p")"
-        git -C "$SRC" apply "$p"
+        echo "==> Applying patch: $(basename "${PATCHES[i]}")"
+        git -C "$SRC" apply "${PATCHES[i]}"
     fi
 done
 
@@ -125,4 +131,4 @@ if [ -z "$LIB" ]; then
     exit 1
 fi
 echo "==> Done: $LIB"
-echo "    Now: cmake -S . -B build -DCMAKE_PREFIX_PATH=<Qt 6.8>/gcc_64 && cmake --build build"
+echo "    Now: cmake -S . -B build -DCMAKE_PREFIX_PATH=<Qt 6.8>/gcc_64 -DBELDEX_GUI_DAEMON_HINT_FROM_BUILD=ON && cmake --build build"

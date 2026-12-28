@@ -19,8 +19,9 @@ namespace bdx::secure {
 
 bool available();
 bool write(const QString &key, const QByteArray &secret, const QString &label);
-std::optional<QByteArray> read(const QString &key);
-bool remove(const QString &key);
+// `denied`: there may be a secret, but the store stayed locked (the user dismissed its prompt).
+std::optional<QByteArray> read(const QString &key, bool *denied = nullptr);
+bool remove(const QString &key);   // true when nothing is stored under `key` any more
 
 // Overwrites the bytes before they are released (QByteArray has no secure destructor).
 void wipe(QByteArray &b);

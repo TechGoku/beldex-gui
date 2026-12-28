@@ -15,6 +15,8 @@
 #include <QStandardPaths>
 
 #include <algorithm>
+#include <memory>
+#include <utility>
 
 #if defined(Q_OS_UNIX)
 #include <csignal>
@@ -142,7 +144,7 @@ void DaemonManager::setRunning(bool running)
 }
 
 void DaemonManager::postRpc(const QString &address, const QString &method,
-                            std::function<void(bool, const QJsonObject &)> done, int timeoutMs)
+                            std::function<void(bool, const QJsonObject &)> done, int timeoutMs, bool *unauthorized)
 {
     // "host:port" means plain HTTP; an address with a scheme (https://host:port) is used as given, like core does.
     const QString base = address.contains(QLatin1String("://")) ? address : QStringLiteral("http://") + address;
@@ -151,8 +153,10 @@ void DaemonManager::postRpc(const QString &address, const QString &method,
     req.setTransferTimeout(timeoutMs);
     const QByteArray body = QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", "0"}, {"method", method}}).toJson(QJsonDocument::Compact);
     QNetworkReply *reply = m_net_->post(req, body);
-    connect(reply, &QNetworkReply::finished, this, [reply, done = std::move(done)] {
+    connect(reply, &QNetworkReply::finished, this, [reply, unauthorized, done = std::move(done)] {
         reply->deleteLater();
+        if (unauthorized)
+            *unauthorized = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 401;
         if (reply->error() != QNetworkReply::NoError) {
             done(false, {});
             return;
@@ -162,10 +166,15 @@ void DaemonManager::postRpc(const QString &address, const QString &method,
     });
 }
 
-void DaemonManager::probe(const QString &address, int net)
+void DaemonManager::probe(const QString &address, int net, bool hasLogin)
 {
     const QString want = netName(net);
-    postRpc(address, QStringLiteral("get_info"), [this, address, want](bool ok, const QJsonObject &r) {
+    auto denied = std::make_shared<bool>(false);
+    postRpc(address, QStringLiteral("get_info"), [this, address, want, hasLogin, denied](bool ok, const QJsonObject &r) {
+        if (!ok && hasLogin && *denied) {
+            emit probed(address, true, 0, {});
+            return;
+        }
         if (!ok) {
             emit probed(address, false, 0, tr("%1 is not answering").arg(address));
             return;
@@ -176,18 +185,30 @@ void DaemonManager::probe(const QString &address, int net)
             return;
         }
         emit probed(address, true, r.value("height").toDouble(), {});
-    });
+    }, 4000, denied.get());
+}
+
+bool DaemonManager::stopping() const
+{
+    return m_proc && m_proc->state() != QProcess::NotRunning && m_proc->property("stopping").toBool();
 }
 
 void DaemonManager::start(int net, const QString &dataDir, const QStringList &extraArgs)
 {
-    if ((m_running || m_starting) && net == m_net) {
-        if (m_running && m_announced)
-            emit readyForWallet(rpcAddress());
-        return;
-    }
-    if (m_running || m_starting)
+    const Start want{net, m_binary, dataDir, extraArgs};
+    if ((m_running || m_starting) && net == m_net && !stopping()) {
+        // Other settings (blockchain folder, peers, pruning, program) need a restart of the node this app runs.
+        const bool ours = m_proc && m_proc->state() != QProcess::NotRunning && m_started;
+        if (!ours || *m_started == want) {
+            if (m_running && m_announced)
+                emit readyForWallet(rpcAddress());
+            return;
+        }
+        stop();
+    } else if ((m_running || m_starting) && !stopping()) {
         stop();  // switching networks
+    }
+    const quint64 gen = ++m_generation;
     m_net = net;
     m_error.clear();
     m_height = m_target = 0;
@@ -196,9 +217,16 @@ void DaemonManager::start(int net, const QString &dataDir, const QStringList &ex
     m_starting = true;
     emit stateChanged();
     emit statusChanged();
+    // The previous beldexd still answers, holds its port and is writing its database: start when it has exited.
+    if (stopping()) {
+        m_next = want;
+        return;
+    }
 
     // A node may already be running (started outside the app). Use it if it is on the right network.
-    postRpc(rpcAddress(), QStringLiteral("get_info"), [this, net, dataDir, extraArgs](bool ok, const QJsonObject &r) {
+    postRpc(rpcAddress(), QStringLiteral("get_info"), [this, gen, want, net, dataDir, extraArgs](bool ok, const QJsonObject &r) {
+        if (gen != m_generation)
+            return;   // stopped, or started differently, meanwhile
         if (ok) {
             const QString nettype = r.value("nettype").toString(netName(net));
             if (nettype != netName(net)) {
@@ -257,6 +285,17 @@ void DaemonManager::start(int net, const QString &dataDir, const QStringList &ex
             QFile::remove(pidFile(net));
             const bool expected = proc->property("stopping").toBool();
             proc->deleteLater();
+            if (m_proc != proc)
+                return;   // not the current node: leave its state alone
+            m_proc = nullptr;
+            m_started.reset();
+            if (m_next) {
+                const Start n = *std::exchange(m_next, std::nullopt);
+                m_starting = false;
+                m_binary = n.binary;
+                start(n.net, n.dataDir, n.args);
+                return;
+            }
             m_poll.stop();
             m_starting = false;
             if (!expected) {
@@ -269,7 +308,11 @@ void DaemonManager::start(int net, const QString &dataDir, const QStringList &ex
             emit stateChanged();
         });
         connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError e) {
-            if (e == QProcess::FailedToStart) {
+            if (e == QProcess::FailedToStart && m_proc == proc) {
+                m_poll.stop();
+                m_proc = nullptr;
+                m_started.reset();
+                proc->deleteLater();
                 m_starting = false;
                 m_error = tr("Could not start %1: %2").arg(m_binary, proc->errorString());
                 emit stateChanged();
@@ -278,6 +321,7 @@ void DaemonManager::start(int net, const QString &dataDir, const QStringList &ex
         });
         qInfo("daemon: starting %s %s", qPrintable(m_binary), qPrintable(args.join(' ')));
         m_proc = proc;
+        m_started = want;
         proc->start();
         m_poll.start();
         emit stateChanged();
@@ -364,7 +408,9 @@ QString DaemonManager::lastLogError() const
 
 void DaemonManager::poll()
 {
-    postRpc(rpcAddress(), QStringLiteral("get_info"), [this](bool ok, const QJsonObject &r) {
+    postRpc(rpcAddress(), QStringLiteral("get_info"), [this, gen = m_generation](bool ok, const QJsonObject &r) {
+        if (gen != m_generation)
+            return;   // the node was stopped while it was answering
         if (!ok) {
             if (!ownsProcess() && m_running) {  // external node went away
                 setRunning(false);
@@ -390,7 +436,11 @@ void DaemonManager::stop()
 {
     m_poll.stop();
     m_announced = false;
-    if (m_proc && m_proc->state() != QProcess::NotRunning) {
+    ++m_generation;
+    m_next.reset();
+    if (stopping()) {
+        // already on its way out
+    } else if (m_proc && m_proc->state() != QProcess::NotRunning) {
         m_proc->setProperty("stopping", true);
         QPointer<QProcess> p = m_proc;
         // Ask beldexd to save and exit (works on every OS). terminate() is the Unix fallback (SIGTERM);
@@ -418,6 +468,7 @@ void DaemonManager::stop()
 void DaemonManager::shutdown(int ms)
 {
     m_poll.stop();
+    m_next.reset();
     if (m_adopted && !(m_proc && m_proc->state() != QProcess::NotRunning)) {
         QEventLoop loop;
         postRpc(rpcAddress(), QStringLiteral("stop_daemon"), [&loop](bool, const QJsonObject &) { loop.quit(); }, 3000);

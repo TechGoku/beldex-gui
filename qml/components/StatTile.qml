@@ -61,10 +61,13 @@ Rectangle {
             Mono {
                 text: root.loading ? "—" : root.value
                 color: root.valueColor
-                font.pixelSize: 24
+                // An amount is never cut off: in a narrow tile it gets smaller instead.
+                readonly property real room: col.width - (unitText.visible ? unitText.width + 6 : 0)
+                font.pixelSize: Math.max(11, Math.min(24, Math.floor(24 * room / Math.max(1, valueSize.advanceWidth))))
                 font.bold: true
                 elide: Text.ElideRight
-                Layout.maximumWidth: col.width - unitText.width - 6
+                Layout.maximumWidth: room
+                TextMetrics { id: valueSize; font.family: Theme.mono; font.pixelSize: 24; font.bold: true; text: root.loading ? "—" : root.value }
             }
             Mono {
                 id: unitText

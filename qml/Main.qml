@@ -169,6 +169,7 @@ ApplicationWindow {
             setPasswordDialog.close()
         }
         function onWalletOpened() {
+            if (window.quitting) return   // quitWatch closes it again
             App.settings.lastWalletPath = WalletManager.wallet.path
             App.rememberWallet(WalletManager.wallet.path)
             App.page = "overview"
@@ -183,7 +184,15 @@ ApplicationWindow {
         ignoreUnknownSignals: true
         function onError(message) { toasts.show(message, "error") }
         function onInfo(message) { toasts.show(message, "info") }
-        function onTransactionCreated(tx) { confirmDialog.show(tx) }
+        function onTransactionCreated(tx) {
+            // Prepared before the lock, or while another one is being confirmed: neither may replace what is on screen.
+            if (Security.locked || confirmDialog.visible || window.quitting) {
+                WalletManager.wallet.discardTransaction(tx)
+                if (!Security.locked) toasts.show("Finish the open transaction first, then try again", "info")
+                return
+            }
+            confirmDialog.show(tx)
+        }
         function onTransactionCommitted(success, message, txids) {
             toasts.show(success ? message + (txids.length ? " · " + txids[0].slice(0, 12) + "…" : "") : message,
                         success ? "ok" : "error")
@@ -197,7 +206,7 @@ ApplicationWindow {
     onClosing: close => {
         if (quitting)
             return                      // second close request: let it go
-        if (!WalletManager.walletOpen && !WalletManager.closing && !DaemonManager.ownsProcess)
+        if (!WalletManager.walletOpen && !WalletManager.closing && !WalletManager.busy && !DaemonManager.ownsProcess)
             return
         close.accepted = false
         quitting = true
@@ -210,7 +219,11 @@ ApplicationWindow {
         id: quitWatch
         interval: 150
         repeat: true
-        onTriggered: if (!WalletManager.walletOpen && !WalletManager.closing && !DaemonManager.ownsProcess) Qt.quit()
+        onTriggered: {
+            // A wallet that was still opening (or being restored) when the window closed: let it finish, then close it.
+            if (WalletManager.walletOpen) WalletManager.closeWallet()
+            else if (!WalletManager.closing && !WalletManager.busy && !DaemonManager.ownsProcess) Qt.quit()
+        }
     }
     Rectangle {
         anchors.fill: parent
@@ -230,6 +243,7 @@ ApplicationWindow {
             Mono {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: WalletManager.closing || WalletManager.walletOpen ? "Saving wallet…"
+                    : WalletManager.busy ? WalletManager.busyText
                     : DaemonManager.ownsProcess ? "Stopping local node…" : "Closing…"
                 color: Theme.green
                 font.pixelSize: 14

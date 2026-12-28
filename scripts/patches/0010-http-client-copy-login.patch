@@ -1,0 +1,13 @@
+diff --git a/src/rpc/http_client.cpp b/src/rpc/http_client.cpp
+--- a/src/rpc/http_client.cpp
++++ b/src/rpc/http_client.cpp
+@@ -130,6 +130,9 @@
+   base_url = other.base_url;
+   timeout = other.timeout;
+   auth = other.auth;
++  // Without these the next request keeps the session's old settings: the login was never sent.
++  apply_timeout = true;
++  apply_auth = true;
+ }
+ 
+ nlohmann::json http_client::json_rpc(std::string_view method, std::optional<nlohmann::json> params) {

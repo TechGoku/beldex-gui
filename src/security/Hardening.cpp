@@ -71,9 +71,11 @@ void restrictWalletFiles(const QString &walletPath)
 {
     for (const QString &suffix : {QString(), QStringLiteral(".keys"), QStringLiteral(".address.txt")})
         restrictToOwner(walletPath + suffix);
-    // The folder too, unless it is the home folder itself or a shared place we shouldn't change.
-    const QString dir = QFileInfo(walletPath).absolutePath();
-    if (dir != QDir::homePath() && dir.startsWith(QDir::homePath() + QLatin1Char('/')))
+    // The folder too, but only the wallet's own (<name>/<name>): a wallet file may also sit in ~/Documents or in a
+    // folder shared with others, whose permissions are not ours to change.
+    const QFileInfo fi(walletPath);
+    const QString dir = fi.absolutePath();
+    if (QFileInfo(dir).fileName() == fi.fileName() && dir != QDir::homePath())
         restrictToOwner(dir);
 }
 
