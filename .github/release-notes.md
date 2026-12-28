@@ -58,7 +58,7 @@ Each package includes the wallet and `beldexd`, which the wallet can run as a lo
 
 ### Please note
 
-- **New and lightly tested on Windows:** Windows Hello approval and locking with the Windows session. The wallet password always works. Touch ID isn't available on macOS yet.
+- **Not yet tried on a real Windows PC:** approving with Windows Hello, and locking together with the Windows session. The wallet password always works instead. Touch ID isn't available on macOS yet.
 - **Pre-release.** Sending, staking and BNS haven't been tested with real funds yet. Try them with small amounts or on testnet first.
 - **Unsigned builds.** On Windows, SmartScreen asks you to confirm ("More info" → "Run anyway"), and some antivirus programs may flag `beldexd.exe` because it contains Beldex's built-in miner. On macOS, right-click the app → Open the first time.
 - Built on Beldex core's `feature-privacy-token` branch, which is what the testnet (v22) runs; it isn't a Beldex core release yet. The first switch of a wallet to testnet downloads the testnet block list, which takes several minutes. Devnet can't start in current core.
