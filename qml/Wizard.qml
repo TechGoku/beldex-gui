@@ -54,6 +54,15 @@ Item {
         return ""
     }
 
+    // A typed date fills in its block; one without an answer says so and leaves the block alone.
+    function dateToHeight(date, height) {
+        date.error = ""
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date.text)) return
+        const h = WalletManager.estimateHeightForDate(net, date.text)
+        if (h >= 0) height.text = String(h)
+        else date.error = "Enter a date in the past"
+    }
+
     function startRecovery(path, toStep) {
         const t = WalletManager.recoveryTarget(path)
         recover = { path: path, dir: t.dir, name: t.name, address: t.address, inPlace: t.inPlace }
@@ -83,9 +92,13 @@ Item {
 
     // The seed must not end up in a screenshot, a screen recording or a shared screen (Windows honours this).
     function updateCaptureBlock() { Security.setScreenCaptureBlocked(step === "seed" || step === "verify" || step === "restoreSeed" || step === "restoreKeys") }
+    onNetChanged: netChips.current = net   // a click on the chips replaces their binding
     onStepChanged: {
         updateCaptureBlock()
-        if (step === "home") recover = null
+        if (step === "home") {
+            recover = null
+            net = WalletManager.showTestNetworks ? App.settings.netType : 0   // a recovery may have changed it
+        }
         stepEnter.restart()
         wizFlick.contentY = 0   // a new step starts at its top
     }
@@ -160,6 +173,7 @@ Item {
                 }
                 Item { Layout.fillWidth: true }
                 ChipGroup {
+                    id: netChips
                     visible: wiz.step === "home" && WalletManager.showTestNetworks
                     current: wiz.net
                     model: [{ value: 0, label: "Mainnet" }, { value: 1, label: "Testnet" }, { value: 2, label: "Devnet" }]
@@ -429,13 +443,13 @@ Item {
                     }
                     BdxTextField {
                         id: rDate
+                        visible: wiz.net === 0   // dates can only be turned into blocks on mainnet
                         label: "Or date"
                         placeholderText: "YYYY-MM-DD"
                         Layout.preferredWidth: 230
                         Layout.alignment: Qt.AlignTop
                         field.onTextEdited: {
-                            if (/^\d{4}-\d{2}-\d{2}$/.test(field.text))
-                                rHeight.text = String(WalletManager.estimateHeightForDate(wiz.net, field.text))
+                            wiz.dateToHeight(rDate, rHeight)
                         }
                     }
                 }
@@ -505,13 +519,14 @@ Item {
                         Layout.fillWidth: true
                     }
                     BdxTextField {
+                        id: kDate
+                        visible: wiz.net === 0
                         label: "Or date"
                         placeholderText: "YYYY-MM-DD"
                         Layout.preferredWidth: 230
                         Layout.alignment: Qt.AlignTop
                         field.onTextEdited: {
-                            if (/^\d{4}-\d{2}-\d{2}$/.test(field.text))
-                                kHeight.text = String(WalletManager.estimateHeightForDate(wiz.net, field.text))
+                            wiz.dateToHeight(kDate, kHeight)
                         }
                     }
                 }

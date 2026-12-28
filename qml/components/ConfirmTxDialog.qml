@@ -70,14 +70,16 @@ BdxDialog {
            : root.tx.kind === "token-mint" ? "Mint" : root.tx.kind === "token-burn" ? "Burn" : "Amount"
         value: !root.tx ? "" : root.bdx ? root.tx.amount + " BDX" : root.tx.amount + (root.tx.unit ? " " + root.tx.unit : "")
         valueColor: root.bdx ? Theme.text : Theme.green
-        visible: root.tx && root.tx.kind !== "unlock" && root.tx.kind !== "bns-update" && root.tx.kind !== "token-update"
+        visible: root.tx && root.tx.kind !== "unlock" && !root.tx.kind.startsWith("bns-") && root.tx.kind !== "token-update"
     }
-    KeyValue { key: "Network fee"; value: root.tx ? root.tx.fee + " BDX" : "" }
+    KeyValue { // names and token actions pay their price through the fee
+        key: root.tx && (root.tx.kind === "bns-buy" || root.tx.kind === "bns-renew" || root.tx.kind === "token-register" || root.tx.kind === "token-mint" || root.tx.kind === "token-update")
+             ? "Cost incl. fee" : "Network fee"; value: root.tx ? root.tx.fee + " BDX" : "" }
     KeyValue {
         key: "Total"
         value: root.tx ? root.tx.total + " BDX" : ""
         valueColor: Theme.green
-        visible: root.tx && root.bdx && root.tx.kind !== "unlock" && root.tx.kind !== "bns-update"
+        visible: root.tx && root.bdx && root.tx.kind !== "unlock" && !root.tx.kind.startsWith("bns-")
     }
     KeyValue {
         key: root.tx && root.tx.kind.indexOf("bns") === 0 ? "Name"
@@ -87,7 +89,7 @@ BdxDialog {
         valueColor: Theme.green
         visible: root.tx && root.tx.destinations.length > 0
     }
-    KeyValue { key: "Speed"; value: "FLASH · instant confirmation, higher fee"; valueColor: Theme.amber; visible: root.tx && root.tx.flash }
+    KeyValue { key: "Speed"; value: "FLASH · confirmed in seconds"; valueColor: Theme.amber; visible: root.tx && root.tx.flash }
     KeyValue { key: "Transactions"; value: root.tx ? String(root.tx.txCount) : ""; visible: root.tx && root.tx.txCount > 1 }
     Mono {
         text: root.tx ? root.tx.note : ""

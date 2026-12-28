@@ -6,6 +6,13 @@ BdxPage {
     id: page
     readonly property var w: WalletManager.wallet
 
+    property bool adding: false   // the form empties once the contact is really saved
+    Connections {
+        target: page.w
+        function onAddressBookChanged() { if (page.adding) { page.adding = false; name.text = ""; addr.text = "" } }
+        function onError() { page.adding = false }
+    }
+
     title: "Contacts"
     subtitle: "Saved addresses. Stored encrypted inside this wallet file."
 
@@ -74,11 +81,7 @@ BdxPage {
                 Layout.fillWidth: true
                 enabled: name.text.length > 0 && WalletManager.addressValid(addr.text, page.w.netType)
                 onClicked: {
-                    if (page.w.addAddressBookEntry(addr.text, name.text)) {
-                        App.toast("Contact saved", "ok")
-                        name.text = ""
-                        addr.text = ""
-                    }
+                    page.adding = page.w.addAddressBookEntry(addr.text, name.text)
                 }
             }
         }

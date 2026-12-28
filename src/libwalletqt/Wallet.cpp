@@ -34,6 +34,7 @@ class WalletListenerProxy final : public IWalletListener {
 public:
     explicit WalletListenerProxy(Wallet *w) : m_wallet(w) {}
     void detach() { m_wallet = nullptr; }
+    void resetHeight() { m_scanHeight = 0; }
 
     void moneySpent(const QString &txid, quint64 amount) override
     {
@@ -45,7 +46,10 @@ public:
     void moneyReceived(const QString &txid, quint64 amount) override
     {
         post([txid, amount](Wallet *w) {
-            emit w->moneyReceived(txid, formatAtomic(amount, 9));
+            // Core reports every new output, the wallet's own change and tokens (as if they were BDX) included. The
+            // history tells what it was, so the announcement waits for it.
+            Q_UNUSED(amount);
+            w->noteReceived(txid);
             w->onListenerUpdated(true);
         });
     }
@@ -98,11 +102,15 @@ Wallet::Wallet(IEngine *engine, std::unique_ptr<IWallet> wallet, QObject *parent
     m_primaryAddress = m_w->address(0, 0);
     m_restoreHeight = m_w->refreshFromHeight();
     m_spendKey = m_w->publicSpendKey().toLower();
+    m_height = m_w->blockHeight();   // saved in the wallet file (lock-free)
+    if (const QString from = m_w->attribute(QString::fromLatin1(kRestoreHeightAttr)); !from.isEmpty())
+        m_restoreHeight = from.toULongLong();
+    m_historyUnread = m_w->attribute(QString::fromLatin1(kRestorePendingAttr)) == QLatin1String("1");
     m_w->setListener(m_listener.get());
 
     m_registry = new TokenRegistry(int(m_net), this);
     if (tokensEnabled()) {
-        connect(m_registry, &TokenRegistry::changed, this, [this] { applyTokenBalances(m_tokenBalances); });
+        connect(m_registry, &TokenRegistry::changed, this, [this] { m_tokensLoaded ? applyTokenBalances(m_tokenBalances) : updateTokenMeta(); });
         if (engine->isDemo()) {
             m_registry->setOffline(true);
             loadDemoTokens();
@@ -231,6 +239,13 @@ static QString friendlyError(const QString &raw)
 {
     if (raw.contains(QLatin1String("connection to daemon"), Qt::CaseInsensitive) || raw.contains(QLatin1String("no_connection_to_daemon")) || raw.contains(QLatin1String("daemon_busy")))
         return QObject::tr("No connection to the node. Check Settings › Node.");
+    // Core's own exceptions carry its source file, line and type name: for the log, not for the reader.
+    if (raw.contains(QLatin1String("daemon is busy"), Qt::CaseInsensitive))
+        return QObject::tr("The node is busy. Try again in a moment.");
+    if (raw.contains(QLatin1String("tools::error::")) || raw.startsWith(QLatin1String("RPC error:"))) {
+        qWarning("wallet: %s", qPrintable(raw));
+        return QObject::tr("The node could not answer this request. Try again, or choose another node in Settings › Node.");
+    }
     return raw;
 }
 
@@ -279,7 +294,7 @@ void Wallet::run(const QString &busyText, std::function<R(IWallet &)> work, std:
 // A user edit (label, subaddress, contact, note…): pause a running scan, apply the change, save, and read
 // back the affected data in the same job, so the UI updates at once even mid-scan (normal reloads are
 // deferred while scanning).
-void Wallet::act(std::function<void(IWallet &)> change, int refreshMask)
+void Wallet::act(std::function<void(IWallet &)> change, int refreshMask, const QString &doneText)
 {
     if (m_releasing || !m_w)
         return;
@@ -305,7 +320,7 @@ void Wallet::act(std::function<void(IWallet &)> change, int refreshMask)
         return guarded<Fresh>(job, *w, true);
     });
     auto *watcher = new QFutureWatcher<Guarded<Fresh>>(this);
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, fut, refreshMask]() mutable {
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, fut, refreshMask, acct, doneText]() mutable {
         watcher->deleteLater();
         Guarded<Fresh> r = fut.takeResult();
         if (!r.second.isEmpty()) {
@@ -315,9 +330,11 @@ void Wallet::act(std::function<void(IWallet &)> change, int refreshMask)
         }
         Fresh &f = r.first;
         if (refreshMask & (1 << int(Reload::Balances))) applyAccounts(f.accounts);
-        if (refreshMask & (1 << int(Reload::Subaddresses))) applySubaddresses(f.subs);
+        if ((refreshMask & (1 << int(Reload::Subaddresses))) && acct == quint32(m_account)) applySubaddresses(f.subs);
         if (refreshMask & (1 << int(Reload::AddressBook))) applyAddressBook(f.book);
         if (refreshMask & (1 << int(Reload::History))) applyHistory(std::move(f.txs));
+        if (!doneText.isEmpty())
+            emit info(doneText);
     });
     watcher->setFuture(fut);
 }
@@ -374,9 +391,57 @@ void Wallet::setAccountIndex(int i)
     if (i == m_account || i < 0 || i >= m_accounts.size())
         return;
     m_account = i;
+    // Everything on screen belongs to the new account from this moment. Its balance and main address are known; its
+    // tokens and subaddresses are read next, even in the middle of a scan.
+    if (size_t(i) < m_accountRecords.size()) {
+        const AccountRecord &a = m_accountRecords[size_t(i)];
+        m_balance = a.balance;
+        m_unlocked = a.unlocked;
+        m_subaddresses = {QVariantMap{{"index", 0}, {"address", a.address}, {"label", a.label}}};
+    } else {
+        m_subaddresses.clear();
+    }
+    m_tokenBalances.clear();
+    m_tokens.clear();
+    m_tokensLoaded = false;
+    m_subsLoaded = false;
     emit accountIndexChanged();
-    reloadBalances();
-    reloadSubaddresses();
+    emit balanceChanged();
+    emit subaddressesChanged();
+    emit tokensChanged();
+    updateTokenMeta();
+    loadAccountLists();
+}
+
+// The selected account's subaddresses and tokens, pausing a running scan for the moment it takes.
+void Wallet::loadAccountLists()
+{
+    struct Lists {
+        std::vector<SubaddressRecord> subs;
+        std::vector<TokenBalance> tokens;
+        bool ok = false;
+    };
+    const quint32 acct = quint32(m_account);
+    const bool tokens = tokensEnabled();
+    run<Lists>(QString(),
+               [acct, tokens](IWallet &w) {
+                   auto read = [acct, tokens](IWallet &x) {
+                       return Lists{x.subaddresses(acct), tokens ? x.tokenBalances(acct) : std::vector<TokenBalance>{}, true};
+                   };
+                   return withScanPaused<Lists>(read, w);
+               },
+               [this, acct, tokens](Lists l) {
+                   if (acct != quint32(m_account))
+                       return;
+                   if (!l.ok) {
+                       reloadSubaddresses();
+                       reloadBalances();
+                       return;
+                   }
+                   applySubaddresses(l.subs);
+                   if (tokens)
+                       applyTokenBalances(l.tokens);
+               });
 }
 
 QString Wallet::address() const
@@ -396,14 +461,23 @@ double Wallet::syncProgress() const
 {
     if (m_synced)
         return 1.0;
-    if (m_daemonHeight == 0)
-        return 0.0;
+    // Unknown: no node has said how long the chain is, or everything it had is scanned and the node still has to
+    // confirm that this was the end.
+    if (m_daemonHeight == 0 || m_height >= m_daemonHeight)
+        return -1.0;
     // Measured from the restore height at the earliest: a new wallet reports height 1 at its first poll, before core
     // jumps to the restore height, and progress from block 1 showed "93%" with months of blocks still to scan.
     const quint64 start = std::min(std::max(m_syncStartHeight, m_restoreHeight), m_height);
     if (m_daemonHeight <= start)
-        return 1.0;
+        return -1.0;
     return std::clamp(double(m_height - start) / double(m_daemonHeight - start), 0.0, 1.0);
+}
+
+double Wallet::estimatedHeight() const
+{
+    if (m_daemonHeight > 0)
+        return double(m_daemonHeight);
+    return m_lastNetHeight ? double(m_lastNetHeight + quint64(m_lastNetClock.elapsed() / 30000)) : 0.0;
 }
 
 void Wallet::updateSyncRate()
@@ -448,13 +522,28 @@ void Wallet::connectToDaemon(const QString &address, const QString &user, const 
     m_daemonAddress = address;
     if (!m_engine->isDemo())
         m_registry->setNode(address);
+    // Nothing the last node said counts for this one. What the wallet itself knows (height, balance, stakes) stays.
+    const bool wasSynced = m_synced;
+    ++m_epoch;
+    const quint64 epoch = ++m_connectEpoch;
     m_conn = ConnStatus::Disconnected;
+    m_connecting = true;
+    m_nodeMisses = 0;
+    m_synced = false;
+    m_daemonHeight = 0;
+    m_hardFork = 0;
+    m_syncSecondsLeft = -1;
+    m_rateSamples.clear();
     emit connectionChanged();
+    emit syncChanged();
+    if (wasSynced)
+        emit synchronizedChanged(false);
     struct Initial {
         ConnStatus conn = ConnStatus::Disconnected;
         quint64 daemonHeight = 0;
         quint64 restoreHeight = 0;
         int hf = 0;
+        bool rescan = false;
     };
     run<Initial>(tr("Connecting to %1…").arg(address),
                  [address, user, password, trusted](IWallet &w) {
@@ -462,30 +551,53 @@ void Wallet::connectToDaemon(const QString &address, const QString &user, const 
                      r.restoreHeight = 0;
                      // A restore that never got to scan (closed or crashed first) must resume as a restore;
                      // otherwise core sees a never-synced wallet, calls it new and skips its whole history.
-                     if (w.blockHeight() <= 1 && w.attribute(QString::fromLatin1(kRestorePendingAttr)) == QLatin1String("1")) {
+                     if (w.blockHeight() <= 1 && w.attribute(QString::fromLatin1(kRestorePendingAttr)) == QLatin1String("1"))
                          w.setRecovering(true);
-                         w.setRefreshFromHeight(w.attribute(QString::fromLatin1(kRestoreHeightAttr)).toULongLong());
-                     }
+                     // Core keeps only the height the wallet was made with. A rescan's own starting block has to be given
+                     // again every time, or core skips every block below the first one.
+                     if (const QString from = w.attribute(QString::fromLatin1(kRestoreHeightAttr)); !from.isEmpty())
+                         w.setRefreshFromHeight(from.toULongLong());
                      w.init(address, user, password, trusted);
                      // Ask the node for its state now: once the refresh thread starts, these calls block
                      // until the whole scan is finished (see IWallet::isRefreshing).
                      r.conn = w.connectionStatus();
                      if (r.conn == ConnStatus::Connected) {
                          r.daemonHeight = w.daemonHeight();
+                         if (r.daemonHeight)
+                             r.daemonHeight = std::max(r.daemonHeight, w.daemonTargetHeight());
+                         else
+                             r.conn = ConnStatus::Disconnected;   // core remembers that a node once answered
                          try {
                              r.hf = w.hardForkVersion().value_or(0);
                          } catch (const std::exception &) {
                          }
                      }
                      r.restoreHeight = w.refreshFromHeight();
+                     if (const QString over = w.attribute(QString::fromLatin1(kRescanOverAttr)); !over.isEmpty() && w.blockHeight() >= over.toULongLong()) {
+                         r.rescan = true;
+                         w.rescanAsync();   // asked for before the app closed, and not begun
+                     }
                      w.startRefresh();
                      return r;
                  },
-                 [this](Initial r) {
+                 [this, epoch](Initial r) {
+                     if (epoch != m_connectEpoch)
+                         return;   // another node was chosen meanwhile
+                     m_connecting = false;
                      m_conn = r.conn;
                      m_daemonHeight = r.daemonHeight;
+                     if (r.daemonHeight) {
+                         m_lastNetHeight = r.daemonHeight;
+                         m_lastNetClock.start();
+                     }
                      m_hardFork = r.hf;
                      m_restoreHeight = r.restoreHeight;
+                     if (r.rescan) {   // the height starts over
+                         m_staleHeight = std::max<quint64>(m_height, 1);
+                         m_staleClock.start();
+                         m_height = 0;
+                         m_syncStartHeight = m_restoreHeight;
+                     }
                      emit connectionChanged();
                      emit syncChanged();
                      pollStatus();
@@ -501,12 +613,13 @@ void Wallet::pollStatus()
         bool scanning = false;  // core refresh thread busy: only local values were read
         ConnStatus conn = ConnStatus::Disconnected;
         quint64 height = 0, daemonHeight = 0, restoreHeight = 0;
-        bool synced = false;
+        bool ok = false, synced = false, nodeReady = false;
         int hf = 0;
     };
     run<Status>(QString(),
                 [](IWallet &w) {
                     Status s;
+                    s.ok = true;
                     s.scanning = w.isRefreshing();       // try-lock, never blocks
                     s.height = w.blockHeight();          // lock-free
                     s.restoreHeight = w.refreshFromHeight();  // lock-free
@@ -514,8 +627,17 @@ void Wallet::pollStatus()
                         return s;                        // anything else would wait for the scan to end
                     s.conn = w.connectionStatus();
                     if (s.conn == ConnStatus::Connected) {
-                        s.daemonHeight = w.daemonHeight();
-                        s.synced = w.synchronized() && s.daemonHeight > 0 && s.height + 1 >= s.daemonHeight;
+                        const quint64 node = w.daemonHeight();
+                        if (!node) {   // core remembers that a node once answered; this one doesn't now
+                            s.conn = ConnStatus::Disconnected;
+                            return s;
+                        }
+                        // A node that is still catching up knows (from its peers) how long the chain really is.
+                        s.daemonHeight = std::max(node, w.daemonTargetHeight());
+                        // The node's height can be up to 30 s old, so allow a few blocks either way. A wallet far ahead
+                        // of its node can't have its state confirmed by it.
+                        s.nodeReady = node + 3 >= s.daemonHeight;
+                        s.synced = w.synchronized() && s.nodeReady && s.restoreHeight <= node + 10 && s.height + 1 >= node && s.height <= node + 10;
                         try {
                             s.hf = w.hardForkVersion().value_or(0);
                         } catch (const std::exception &) {
@@ -524,16 +646,46 @@ void Wallet::pollStatus()
                     }
                     return s;
                 },
-                [this](Status s) {
+                [this, epoch = m_epoch](Status s) {
                     m_pollInFlight = false;
+                    if (!s.ok || epoch != m_epoch || m_connecting)
+                        return;   // the read failed, or it is about the last node or from before a rescan
+                    if (m_staleHeight) {
+                        // Core reports the old height until the rescan has really begun.
+                        const bool begun = !m_rescanQueued && s.height < m_staleHeight;
+                        if (!s.nodeReady)
+                            m_staleClock.restart();   // it waits for a node that is up to date
+                        if (!begun && m_staleClock.elapsed() < 120000) {
+                            s.height = 0;
+                            s.synced = false;
+                        } else {
+                            m_staleHeight = 0;
+                        }
+                    }
+                    // One unanswered question is not a lost node.
+                    if (!s.scanning && s.conn == ConnStatus::Disconnected && m_conn == ConnStatus::Connected && ++m_nodeMisses < 2)
+                        return;
+                    if (s.conn == ConnStatus::Connected)
+                        m_nodeMisses = 0;
                     if (s.scanning) {
-                        // Scanning means the node answered; keep the node values we already have, and the
-                        // live scan height from newBlock (the cached height lags until the scan ends).
+                        // Core is busy, perhaps only waiting for a node that never answers: that says nothing new
+                        // about the node (onListenerUpdated counts it as connected when blocks arrive). Keep the live
+                        // scan height from newBlock; the cached height lags until the scan ends.
                         s.height = std::max(s.height, m_height);
-                        s.conn = m_conn == ConnStatus::WrongVersion ? m_conn : ConnStatus::Connected;
-                        s.daemonHeight = std::max(m_daemonHeight, s.height);
+                        s.conn = m_conn;
+                        s.daemonHeight = m_daemonHeight ? std::max(m_daemonHeight, s.height) : 0;
                         s.hf = m_hardFork;
-                        s.synced = false;
+                        // Looking for one new block every few seconds is not falling out of sync; many blocks are.
+                        s.synced = m_synced && s.height <= m_syncedHeight + 5;
+                    } else {
+                        if (s.daemonHeight) {
+                            m_lastNetHeight = s.daemonHeight;
+                            m_lastNetClock.start();
+                        }
+                        if (s.synced)
+                            m_syncedHeight = s.height;
+                        if (s.conn == ConnStatus::Connected && !s.hf)
+                            s.hf = m_hardFork;
                     }
                     const bool connChanged = s.conn != m_conn;
                     const bool heightChanged = s.height != m_height;
@@ -548,6 +700,11 @@ void Wallet::pollStatus()
                     m_daemonHeight = s.daemonHeight;
                     m_synced = s.synced;
                     m_hardFork = s.hf;
+                    const bool wasUnread = m_historyUnread;
+                    if (m_synced)   // until then "nothing found" is not "nothing there"
+                        m_historyUnread = false;
+                    if (wasUnread != m_historyUnread)
+                        emit balanceChanged();
                     updateSyncRate();
                     if (scanEnded)
                         flushDeferredReloads();
@@ -561,6 +718,7 @@ void Wallet::pollStatus()
                     if (syncFlip && m_synced)
                         run([](IWallet &w) {
                             if (w.attribute(QString::fromLatin1(kRestorePendingAttr)) == QLatin1String("1")) {
+                                w.setAttribute(QString::fromLatin1(kRescanOverAttr), QString());
                                 w.setAttribute(QString::fromLatin1(kRestorePendingAttr), QStringLiteral("0"));
                                 w.store();
                             }
@@ -570,11 +728,10 @@ void Wallet::pollStatus()
                     // History is expensive; while catching up refresh it only every ~8 polls.
                     if (syncFlip || (heightChanged && (m_synced || ++m_pollTick % 8 == 0))) {
                         reloadHistory();
-                        if (syncFlip) {
+                        if (syncFlip && m_synced) {
                             reloadStakes();
                             reloadBns();
-                            if (m_synced)
-                                syncTokenRegistry();
+                            syncTokenRegistry();
                         }
                     }
                 });
@@ -582,15 +739,23 @@ void Wallet::pollStatus()
 
 void Wallet::onListenerUpdated(bool historyMayChange, quint64 scanHeight)
 {
-    if (scanHeight > m_height) {
+    if (scanHeight > m_height && !m_rescanQueued && !m_connecting) {
+        m_staleHeight = 0;
         m_height = scanHeight;
-        if (m_daemonHeight < m_height)
+        if (m_daemonHeight && m_daemonHeight < m_height)
             m_daemonHeight = m_height;
+        if (m_conn == ConnStatus::Disconnected) {   // blocks arrive: the node answers after all
+            m_conn = ConnStatus::Connected;
+            m_nodeMisses = 0;
+            emit connectionChanged();
+        }
         emit syncChanged();
     }
     reloadBalances();
     if (historyMayChange) {
         reloadHistory();
+        if (m_synced && (!m_bnsLoaded || m_bnsFailed) && (!m_bnsRetry.isValid() || m_bnsRetry.elapsed() > 30000))
+            reloadBns();     // the last read failed
         if (m_synced)
             reloadStakes();  // needs the node; while scanning it would block the worker until the scan ends
     }
@@ -609,30 +774,54 @@ void Wallet::refreshAll()
     reloadBns();
 }
 
-void Wallet::rescanBlockchain()
-{
-    m_synced = false;
-    m_height = 0;
-    m_syncStartHeight = m_restoreHeight;
-    emit syncChanged();
-    run([](IWallet &w) { w.rescanAsync(); }, [this] { emit info(tr("Rescan started")); });
-}
+void Wallet::rescanBlockchain() { startRescan(std::nullopt); }
+void Wallet::rescanBlockchainFrom(double height) { startRescan(quint64(std::max(0.0, height))); }
 
-void Wallet::rescanBlockchainFrom(double height)
+void Wallet::startRescan(std::optional<quint64> from)
 {
-    const quint64 h = quint64(std::max(0.0, height));
+    if (from && m_daemonHeight && *from > m_daemonHeight) {
+        emit error(tr("The chain has only %1 blocks").arg(m_daemonHeight));
+        return;
+    }
+    const bool wasSynced = m_synced;
+    const quint64 epoch = ++m_epoch;
+    m_staleHeight = std::max<quint64>(m_height, 1);
+    m_staleClock.start();
+    m_rescanQueued = true;
     m_synced = false;
     m_height = 0;               // progress comes back through newBlock as the rescan runs
-    m_restoreHeight = h;
-    m_syncStartHeight = h;
+    if (from)
+        m_restoreHeight = *from;
+    m_syncStartHeight = m_restoreHeight;
+    m_syncSecondsLeft = -1;
+    m_rateSamples.clear();
+    m_historyUnread = true;
     emit syncChanged();
-    emit synchronizedChanged(false);
-    run([h](IWallet &w) {
-            w.setRefreshFromHeight(h);
-            w.setAttribute(QString::fromLatin1(kRestoreHeightAttr), QString::number(h));
-            w.rescanAsync();
-        },
-        [this, h] { emit info(tr("Rescanning from block %1").arg(h)); });
+    emit balanceChanged();
+    if (wasSynced)
+        emit synchronizedChanged(false);
+    // A user action: a scan that is running ends first, so the rescan starts now and no old height arrives after it.
+    auto *listener = m_listener.get();
+    run<bool>(tr("Starting the rescan…"),
+              [from, listener](IWallet &w) {
+                  listener->resetHeight();
+                  if (from)
+                      w.setRefreshFromHeight(*from);
+                  // Closed before the scan has got anywhere, it must go on as a restore: core would take the empty wallet
+                  // for a new one and skip its history. Cleared once synced, like after a restore.
+                  w.setAttribute(QString::fromLatin1(kRestoreHeightAttr), QString::number(from ? *from : w.refreshFromHeight()));
+                  w.setAttribute(QString::fromLatin1(kRestorePendingAttr), QStringLiteral("1"));
+                  w.setAttribute(QString::fromLatin1(kRescanOverAttr), QString::number(w.blockHeight()));
+                  w.rescanAsync();
+                  return true;
+              },
+              [this, epoch, from](bool ok) {
+                  m_rescanQueued = false;
+                  if (!ok || epoch != m_epoch)
+                      return;
+                  m_staleClock.restart();
+                  emit info(from ? tr("Rescanning from block %1").arg(*from) : tr("Rescan started"));
+              });
 }
 
 void Wallet::store()
@@ -650,10 +839,10 @@ void Wallet::store()
 // began in the meantime: core's lock would then hold the worker (and every user action queued behind it)
 // until the scan ends, minutes on a restore. So it steps aside and runs again when the scan is over.
 template <typename R>
-void Wallet::runReload(Reload r, std::function<R(IWallet &)> work, std::function<void(R)> apply)
+void Wallet::runReload(Reload r, std::function<R(IWallet &)> work, std::function<void(R)> apply, std::function<void()> failed)
 {
     struct Res {
-        bool deferred = false;
+        bool deferred = false, ok = false;
         R value{};
     };
     run<Res>(QString(),
@@ -661,18 +850,23 @@ void Wallet::runReload(Reload r, std::function<R(IWallet &)> work, std::function
                  Res x;
                  if (w.isRefreshing())
                      x.deferred = true;
-                 else
+                 else {
                      x.value = work(w);
+                     x.ok = true;
+                 }
                  return x;
              },
-             [this, r, apply = std::move(apply)](Res x) {
+             [this, r, apply = std::move(apply), failed = std::move(failed)](Res x) {
                  endReload(r);
                  if (x.deferred) {
                      m_reloadDirty |= 1 << int(r);
                      m_scanning = true;  // flushDeferredReloads runs when the poll sees the scan end
                      return;
                  }
-                 apply(std::move(x.value));
+                 if (x.ok)   // a read that failed says nothing: keep what is shown
+                     apply(std::move(x.value));
+                 else if (failed)
+                     failed();
              });
 }
 
@@ -741,9 +935,9 @@ void Wallet::reloadBalances()
                    b.tokens = w.tokenBalances(acct);
                return b;
            },
-           [this, tokens](B b) {
+           [this, tokens, acct](B b) {
                applyAccounts(b.accounts);
-               if (tokens && !b.accounts.empty())
+               if (tokens && !b.accounts.empty() && acct == quint32(m_account))
                    applyTokenBalances(b.tokens);
            });
 }
@@ -760,11 +954,14 @@ void Wallet::applyAccounts(const std::vector<AccountRecord> &accounts)
         total += a.balance;
     }
     const bool accChanged = accs != m_accounts;
+    const bool first = !m_accountsLoaded;
+    m_accountsLoaded = true;
+    m_accountRecords = accounts;
     m_accounts = accs;
     if (m_account >= int(accounts.size()))
         m_account = 0;
     const AccountRecord &cur = accounts[size_t(m_account)];
-    const bool balChanged = cur.balance != m_balance || cur.unlocked != m_unlocked || total != m_totalBalance;
+    const bool balChanged = cur.balance != m_balance || cur.unlocked != m_unlocked || total != m_totalBalance || first;
     m_balance = cur.balance;
     m_unlocked = cur.unlocked;
     m_totalBalance = total;
@@ -792,6 +989,32 @@ void Wallet::applyHistory(std::vector<TxRecord> txs)
     if (tokensEnabled())
         updateTokenMeta();
     emit historyChanged();
+    announceReceived();
+    qsizetype mined = 0;
+    for (const TxRecord &t : m_history->all())
+        if (!t.pending && !t.failed && (t.kind == TxRecord::Kind::Stake || t.kind == TxRecord::Kind::Bns))
+            ++mined;
+    if (mined != std::exchange(m_minedNodeTxs, mined) && m_bnsLoaded) {   // a name or stake of ours is in a block now
+        reloadBns();
+        reloadStakes();
+    }
+}
+
+// "Received …": once per payment, from the history, which knows change, tokens and rewards from payments. Transactions
+// seen before (a rescan finds them all again) are not news.
+void Wallet::announceReceived()
+{
+    for (const TxRecord &t : m_history->all()) {
+        if (m_historySeen && m_receivedIds.contains(t.hash) && !m_knownTxs.contains(t.hash) && t.incoming && !t.failed && t.amount) {
+            const bool known = m_history->amountKnown(t);
+            emit moneyReceived(t.hash, known ? m_history->amountText(t, 9) : QString(), known ? m_history->unit(t) : QString());
+        }
+    }
+    for (const TxRecord &t : m_history->all()) {
+        m_knownTxs.insert(t.hash);
+        m_receivedIds.remove(t.hash);
+    }
+    m_historySeen = true;
 }
 
 // During a long scan normal reloads are deferred (core's lock would block them until the scan ends).
@@ -800,23 +1023,39 @@ void Wallet::snapshotDuringScan()
 {
     // Only once the scan is past the restore height: below it core just fetches block hashes (nothing of
     // ours can be there), and interrupting that fast phase makes it markedly slower.
-    if (m_height < m_restoreHeight + 1000)
+    // Except when the node was lost and came back with a scan at once: then nobody has said yet how long the chain is.
+    const bool heightUnknown = m_daemonHeight == 0 && m_conn == ConnStatus::Connected;
+    if (m_staleHeight || (!heightUnknown && m_height < m_restoreHeight + 1000))
         return;
-    if (m_snapshotInFlight || (m_snapshotClock.isValid() && m_snapshotClock.elapsed() < 60000))
+    if (m_snapshotInFlight || (m_snapshotClock.isValid() && m_snapshotClock.elapsed() < (heightUnknown ? 15000 : 60000)))
         return;
     m_snapshotInFlight = true;
     m_snapshotClock.restart();
     struct Snap {
         std::vector<AccountRecord> accounts;
         std::vector<TxRecord> txs;
+        quint64 daemonHeight = 0;
     };
     run<Snap>(QString(),
-              [](IWallet &w) {
-                  auto read = [](IWallet &x) { return Snap{x.accounts(), x.history()}; };
+              [heightUnknown](IWallet &w) {
+                  auto read = [heightUnknown](IWallet &x) {
+                      Snap s{x.accounts(), x.history(), 0};
+                      if (heightUnknown && x.connectionStatus() == ConnStatus::Connected)
+                          if (const quint64 node = x.daemonHeight())
+                              s.daemonHeight = std::max(node, x.daemonTargetHeight());
+                      return s;
+                  };
                   return withScanPaused<Snap>(read, w);
               },
-              [this](Snap s) {
+              [this, epoch = m_epoch](Snap s) {
                   m_snapshotInFlight = false;
+                  if (epoch != m_epoch)
+                      return;   // another node, or a rescan, since
+                  if (s.daemonHeight && !m_daemonHeight) {
+                      m_daemonHeight = m_lastNetHeight = std::max(s.daemonHeight, m_height);
+                      m_lastNetClock.start();
+                      emit syncChanged();
+                  }
                   if (s.accounts.empty())
                       return;  // the call failed; keep what is shown
                   applyAccounts(s.accounts);
@@ -830,8 +1069,9 @@ void Wallet::reloadSubaddresses()
         return;
     const quint32 acct = quint32(m_account);
     runReload<std::vector<SubaddressRecord>>(Reload::Subaddresses, [acct](IWallet &w) { return w.subaddresses(acct); },
-                                       [this](std::vector<SubaddressRecord> subs) {
-                                           applySubaddresses(subs);
+                                       [this, acct](std::vector<SubaddressRecord> subs) {
+                                           if (acct == quint32(m_account))
+                                               applySubaddresses(subs);
                                        });
 }
 
@@ -843,6 +1083,7 @@ void Wallet::applySubaddresses(const std::vector<SubaddressRecord> &subs)
     for (const auto &s : subs)
         out << QVariantMap{{"index", s.index}, {"address", s.address}, {"label", s.label}};
     m_subaddresses = out;
+    m_subsLoaded = true;
     emit subaddressesChanged();
 }
 
@@ -867,6 +1108,8 @@ void Wallet::applyAddressBook(const std::vector<AddressBookRecord> &rows)
 
 void Wallet::reloadStakes()
 {
+    if (!m_synced)   // needs a node that is up to date; pollStatus asks once it is
+        return;
     if (!beginReload(Reload::Stakes))
         return;
     runReload<std::vector<StakeRecord>>(Reload::Stakes, [](IWallet &w) { return w.stakes(); },
@@ -886,14 +1129,16 @@ void Wallet::reloadStakes()
                                       }
                                       m_stakes = out;
                                       m_staked = total;
+                                      m_stakesLoaded = true;
                                       emit stakesChanged();
                                   });
 }
 
 void Wallet::reloadBns()
 {
-    if (!beginReload(Reload::Bns))
+    if (!m_synced || !beginReload(Reload::Bns))
         return;
+    m_bnsRetry.start();
     runReload<std::vector<BnsRecord>>(Reload::Bns, [](IWallet &w) { return w.bnsRecords(); },
                                 [this](std::vector<BnsRecord> recs) {
                                     QVariantList out;
@@ -904,6 +1149,12 @@ void Wallet::reloadBns()
                                                            {"updateHeight", double(b.updateHeight)},
                                                            {"expirationHeight", double(b.expirationHeight)}};
                                     m_bns = out;
+                                    m_bnsLoaded = true;
+                                    m_bnsFailed = false;
+                                    emit bnsChanged();
+                                },
+                                [this] {
+                                    m_bnsFailed = true;
                                     emit bnsChanged();
                                 });
 }
@@ -925,7 +1176,7 @@ void Wallet::setSubaddressLabel(int index, const QString &label)
 
 void Wallet::addAccount(const QString &label)
 {
-    act([label](IWallet &w) { w.addAccount(label); }, 1 << int(Reload::Balances));
+    act([label](IWallet &w) { w.addAccount(label); }, 1 << int(Reload::Balances), tr("Account created"));
 }
 
 void Wallet::setAccountLabel(int index, const QString &label)
@@ -956,9 +1207,8 @@ QString Wallet::explainTxError(const QString &raw) const
          msg.contains(QLatin1String("No unlocked balance"), Qt::CaseInsensitive)) &&
         m_balance > m_unlocked)
         msg += QStringLiteral("\n") +
-               tr("%1 BDX of this account is still locked: change and received funds unlock 10 blocks (about 5 minutes) "
-                  "after their transaction. Try again then.")
-                   .arg(lockedBalance());
+               tr("Part of this account's balance is still locked: change and received funds unlock 10 blocks (about 5 "
+                  "minutes) after their transaction. Try again then.");
     return msg;
 }
 
@@ -1091,7 +1341,7 @@ void Wallet::estimateFee(int recipients, bool flash)
 {
     const uint32_t prio = flash ? PriorityFlash : PriorityDefault;
     run<quint64>(QString(), [prio, recipients](IWallet &w) { return w.estimateFee(prio, quint32(std::max(1, recipients))); },
-                 [this](quint64 fee) { emit feeEstimated(formatAtomic(fee, 6)); });
+                 [this](quint64 fee) { emit feeEstimated(fee ? formatAtomic(fee, 6) : QStringLiteral("—")); });
 }
 
 void Wallet::commitTransaction(PendingTransaction *tx)
@@ -1167,7 +1417,11 @@ void Wallet::discardTransaction(PendingTransaction *tx)
 
 void Wallet::setTxNote(const QString &txid, const QString &note)
 {
-    act([txid, note](IWallet &w) { w.setTxNote(txid, note); }, 1 << int(Reload::History));
+    act([txid, note](IWallet &w) {
+            if (!w.setTxNote(txid, note))
+                throw std::runtime_error("Could not save the note");
+        },
+        1 << int(Reload::History), tr("Note saved"));
 }
 
 QString Wallet::txKey(const QString &txid)
@@ -1184,9 +1438,9 @@ bool Wallet::addAddressBookEntry(const QString &address, const QString &descript
     const QString a = address.trimmed();
     act([a, description](IWallet &w) {
             if (!w.addAddressBookRow(a, description))
-                throw std::runtime_error("Could not add address book entry");
+                throw std::runtime_error("Could not save the contact");
         },
-        1 << int(Reload::AddressBook));
+        1 << int(Reload::AddressBook), tr("Contact saved"));
     return true;
 }
 
@@ -1354,15 +1608,15 @@ void Wallet::requestChangePassword(const QString &oldPassword, const QString &ne
     run<int>(tr("Changing password…"),
              [engine, keys, oldPassword, newPassword](IWallet &w) {
                  if (!engine->verifyPassword(keys, oldPassword))
-                     return 0;  // wrong current password
-                 return w.setPassword(newPassword) ? 1 : 2;
+                     return 3;  // wrong current password
+                 return w.setPassword(newPassword) ? 1 : 2;   // (0: the check itself failed, already reported)
              },
              [this](int r) {
-                 if (r == 0)
+                 if (r == 3)
                      emit error(tr("Current password is wrong"));
                  else if (r == 1)
                      emit info(tr("Password changed"));
-                 else
+                 else if (r == 2)
                      emit error(tr("Could not change password"));
                  emit passwordChangeDone(r == 1);
              });
@@ -1371,14 +1625,14 @@ void Wallet::requestChangePassword(const QString &oldPassword, const QString &ne
 void Wallet::requestSignMessage(const QString &message)
 {
     run<QString>(tr("Signing…"), [message](IWallet &w) { return w.signMessage(message); },
-                 [this](QString sig) { emit messageSigned(sig); });
+                 [this](QString sig) { if (!sig.isEmpty()) emit messageSigned(sig); });
 }
 
 void Wallet::requestVerifyMessage(const QString &message, const QString &address, const QString &signature)
 {
-    run<bool>(tr("Verifying…"),
-              [=](IWallet &w) { return w.verifySignedMessage(message, address.trimmed(), signature.trimmed()); },
-              [this](bool ok) { emit messageVerified(ok); });
+    run<int>(tr("Verifying…"),   // 0: the check itself failed (already reported), 1 valid, 2 not valid
+             [=](IWallet &w) { return w.verifySignedMessage(message, address.trimmed(), signature.trimmed()) ? 1 : 2; },
+             [this](int r) { if (r) emit messageVerified(r == 1); });
 }
 
 void Wallet::requestTxKey(const QString &txid)
@@ -1441,7 +1695,7 @@ QByteArray base58Decode(const QString &text)
 std::optional<int> Wallet::tokenDecimals(const QString &tokenId) const
 {
     for (const auto &b : m_tokenBalances)
-        if (b.tokenId == tokenId)
+        if (b.tokenId == tokenId && b.decimals >= 0)
             return b.decimals;
     if (const auto t = m_registry->info(tokenId))
         return t->decimals;
@@ -1463,7 +1717,8 @@ QVariantMap Wallet::tokenMeta(const QString &tokenId) const
         if (b.tokenId == tokenId) {
             if (!b.ticker.isEmpty())
                 m["ticker"] = b.ticker;
-            m["decimals"] = b.decimals;
+            if (b.decimals >= 0)
+                m["decimals"] = b.decimals;
         }
     return m;
 }
@@ -1506,18 +1761,22 @@ void Wallet::applyTokenBalances(const std::vector<TokenBalance> &balances)
             m_metaRequested.insert(b.tokenId);
             m_registry->refreshToken(b.tokenId);
         }
+        // Without its decimals a balance is a number a million times too large, or worse: say "—" until they are known.
+        const int d = b.decimals >= 0 ? b.decimals : reg ? reg->decimals : -1;
+        auto units = [d](quint64 v, int digits, bool group) { return d < 0 ? QStringLiteral("—") : bdx::formatUnits(v, d, digits, group); };
         out << QVariantMap{{"tokenId", b.tokenId},
                            {"ticker", !b.ticker.isEmpty() ? b.ticker : reg ? reg->ticker : b.tokenId.left(8) + QStringLiteral("…")},
                            {"fullName", reg ? reg->fullName : QString()},
-                           {"decimals", b.decimals},
-                           {"balance", bdx::formatUnits(b.balance, b.decimals, 4)},
-                           {"unlocked", bdx::formatUnits(b.unlocked, b.decimals, 4)},
-                           {"unlockedFull", bdx::formatUnits(b.unlocked, b.decimals, b.decimals, false)},
+                           {"decimals", d},
+                           {"balance", units(b.balance, 4, true)},
+                           {"unlocked", units(b.unlocked, 4, true)},
+                           {"unlockedFull", d < 0 ? QString() : units(b.unlocked, d, false)},
                            {"locked", b.balance > b.unlocked},
                            {"mine", reg && reg->owner.compare(m_spendKey, Qt::CaseInsensitive) == 0}};
     }
-    if (out != m_tokens) {
+    if (out != m_tokens || !m_tokensLoaded) {
         m_tokens = out;
+        m_tokensLoaded = true;
         emit tokensChanged();
     }
     updateTokenMeta();
@@ -1536,15 +1795,16 @@ void Wallet::updateTokenMeta()
             m_registry->refreshToken(id);
         }
     }
-    m_history->setTokenMeta(std::move(meta));
+    if (m_history->setTokenMeta(std::move(meta)))
+        emit historyChanged();   // the overview's list is a copy
 
     QVariantList owned;
     for (const auto &t : m_registry->byOwner(m_spendKey)) {
         QVariantMap m = TokenRegistry::toMap(t);
-        QString held = QStringLiteral("0");
+        QString held = m_tokensLoaded && m_synced ? QStringLiteral("0") : QStringLiteral("—");
         for (const auto &b : m_tokenBalances)
             if (b.tokenId == t.tokenId)
-                held = bdx::formatUnits(b.balance, b.decimals, 4);
+                held = bdx::formatUnits(b.balance, b.decimals >= 0 ? b.decimals : t.decimals, 4);
         m["held"] = held;
         owned << m;
     }

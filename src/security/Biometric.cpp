@@ -67,7 +67,8 @@ QString describe(const QString &result)
     if (result == QLatin1String("verify-remove-and-retry")) return QObject::tr("Lift your finger and try again");
     if (result == QLatin1String("verify-no-match")) return QObject::tr("Fingerprint not recognised");
     if (result == QLatin1String("verify-disconnected")) return QObject::tr("The fingerprint reader was disconnected");
-    return QObject::tr("Fingerprint check failed (%1)").arg(result);
+    qWarning("fprintd: %s", qPrintable(result));
+    return QObject::tr("The fingerprint check failed");
 }
 }  // namespace
 
@@ -144,8 +145,11 @@ void BiometricAuth::verify(const QString &reason)
                 return;
             }
             if (!claimedNow) {
+                qWarning("fprintd Claim: %s %s", qPrintable(c.errorName()), qPrintable(c.errorMessage()));
                 finish(false, c.errorName().endsWith(QLatin1String("AlreadyInUse")) ? tr("The fingerprint reader is busy")
-                                                                                    : tr("Can't use the fingerprint reader: %1").arg(c.errorMessage()));
+                              : c.errorName().endsWith(QLatin1String("PermissionDenied"))
+                                  ? tr("The system doesn't allow this session to use the fingerprint reader")
+                                  : tr("The fingerprint reader can't be used right now"));
                 return;
             }
             d->claimed = true;
@@ -156,7 +160,8 @@ void BiometricAuth::verify(const QString &reason)
                 if (gen != d->generation || !m_running)
                     return;
                 if (v.type() != QDBusMessage::ReplyMessage) {
-                    finish(false, tr("Can't start the fingerprint check: %1").arg(v.errorMessage()));
+                    qWarning("fprintd VerifyStart: %s %s", qPrintable(v.errorName()), qPrintable(v.errorMessage()));
+                    finish(false, tr("The fingerprint check could not start"));
                     return;
                 }
                 d->timeout.start(kVerifyWindowMs);

@@ -13,11 +13,16 @@
 #include "libwalletqt/WalletManager.h"
 #include "security/Security.h"
 
+#ifdef Q_OS_UNIX
+#include <signal.h>
+#endif
 #include <QDateTime>
 #include <QFile>
 #include <QDir>
 #include <QJsonDocument>
 #include <QSet>
+#include <QRegularExpression>
+#include <QHash>
 #include <QStandardPaths>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
@@ -173,7 +178,7 @@ public:
         // The wallet: every page, scrolled through.
         step(3000, [this, walletDir, seed] {
             m_mgr.restoreFromSeed(walletDir, QStringLiteral("demo"), QStringLiteral("demo-pass-123"), seed, 1,
-                                  m_mgr.estimateHeightForDate(1, QDate::currentDate().addDays(-90).toString(Qt::ISODate)), {});
+                                  0, {});
         });
         step(1500, [S] { S("p00-syncing"); });
         step(9000, [] {});
@@ -495,6 +500,262 @@ public:
         auto *app = m_engine.singletonInstance<QObject *>("BeldexGui", "App");
         if (auto *settings = app ? app->property("settings").value<QObject *>() : nullptr)
             settings->setProperty(name, v);
+    }
+
+    // BELDEX_GUI_TOUR=values: reads everything on screen ten times a second from the first frame on, through a new wallet, a
+    // restore (BELDEX_GUI_TOUR_RESTORE_HEIGHT), a wallet switch and closing. Logs every card and status line when it changes
+    // and fails on anything that isn't a proper value (NaN, undefined, wrapped numbers, 1970, …) or contradicts another one.
+    void startValues()
+    {
+        const QString dir = tourWalletDir();
+        const QString pw = QStringLiteral("violet-orbit-lantern-42");
+        auto clock = std::make_shared<QElapsedTimer>();
+        clock->start();
+        auto last = std::make_shared<QHash<QString, QString>>();
+        auto bad = std::make_shared<QSet<QString>>();
+        auto *t = new QTimer(this);
+        connect(t, &QTimer::timeout, this, [this, clock, last, bad] {
+            if (m_engine.rootObjects().isEmpty())
+                return;
+            auto *win = qobject_cast<QQuickWindow *>(m_engine.rootObjects().first());
+            if (!win)
+                return;
+            static const QRegularExpression garbage(QStringLiteral(
+                "\\bNaN\\b|undefined|\\bnull\\b|Infinity|\\[object|QVariant|1970-01|1969-12|Invalid Date|18,?446,?744|4,?294,?967,?29\\d"
+                "|(^|[\\s(])-\\d+( min|%| h|$)|\\(none\\)|std::|\\bqrc:|%1|%n"));
+            QMap<QString, QString> now;
+            std::function<void(QQuickItem *)> walk = [&](QQuickItem *it) {
+                if (!it || !it->isVisible() || it->opacity() <= 0.01)
+                    return;
+                const auto *mo = it->metaObject();
+                if (mo->indexOfProperty("label") >= 0 && mo->indexOfProperty("value") >= 0 && mo->indexOfProperty("sub") >= 0)
+                    now.insert(QStringLiteral("card ") + it->property("label").toString(),
+                               ((it->property("loading").toBool() ? QStringLiteral("—") : it->property("value").toString()) + QLatin1Char(' ') + it->property("unit").toString()
+                                + QStringLiteral(" | ") + it->property("sub").toString()).simplified());
+                if (it->inherits("QQuickText")) {
+                    const QString s = it->property("text").toString();
+                    if (garbage.match(s).hasMatch() && !bad->contains(s)) {
+                        bad->insert(s);
+                        check(false, qPrintable(QStringLiteral("proper value on screen: \"%1\"").arg(s.left(120))));
+                    }
+                    if (it->objectName() == QLatin1String("statusText"))
+                        now.insert(QStringLiteral("status"), s);
+                    else if (s.size() > 3)
+                        now.insert(QStringLiteral("text ") + s, QString());
+                }
+                for (QQuickItem *c : it->childItems())
+                    walk(c);
+            };
+            walk(win->contentItem());
+            const QString page = m_mgr.wallet() ? m_mgr.wallet()->name() : QStringLiteral("-");
+            for (auto it = now.cbegin(); it != now.cend(); ++it) {
+                if (last->contains(it.key()) && last->value(it.key()) == it.value())
+                    continue;
+                qInfo("value: %6.1f [%s] %s%s%s", clock->elapsed() / 1000.0, qPrintable(page), qPrintable(it.key().left(150)),
+                      it.value().isEmpty() ? "" : " = ", qPrintable(it.value()));
+                last->insert(it.key(), it.value());
+            }
+            // Values that contradict each other.
+            auto num = [&](const char *k) { return now.value(QLatin1String(k)).section(QLatin1Char(' '), 0, 0).remove(QLatin1Char(',')).toDouble(); };
+            const double wh = num("card Wallet height"), nh = num("card Network height"), sync = num("card Sync");
+            const char *wrong = wh > 0 && nh > 0 && wh > nh ? "wallet height is never above the network height"
+                              : sync > 100 ? "sync is never above 100%"
+                              : sync >= 100 && nh > 0 && wh + 2 < nh ? "100% only when the wallet has reached the network height" : nullptr;
+            // Claims made before (or without) an answer from the node.
+            const QString status = now.value(QStringLiteral("status"));
+            auto *w = m_mgr.wallet();
+            const bool synced = w && w->synchronized();
+            if (wrong) {
+            } else if (status.contains(QLatin1String("Syncing 100")) || status.contains(QLatin1String("Syncing —")) || status.endsWith(QLatin1String("/ 0"))) {
+                wrong = "the status line never says syncing 100%, or of 0 blocks";
+            } else if (w && now.value(QStringLiteral("card Sync")).startsWith(QLatin1String("offline"))
+                       && (status.startsWith(QLatin1String("Finding")) || status.startsWith(QLatin1String("Connecting")))) {
+                wrong = "not \"offline\" while still connecting";
+            } else if (w && !w->stakesLoaded() && (now.value(QStringLiteral("card Staked")).startsWith(QLatin1Char('0')) || now.contains(QStringLiteral("text You are not staking to any master node.")))) {
+                wrong = "no \"0 staked\" before the stakes were read";
+            } else if (w && !w->balanceKnown() && now.value(QStringLiteral("card Balance")).startsWith(QLatin1Char('0'))) {
+                wrong = "no \"0.00\" balance before anything was scanned";
+            } else if (w && !synced && (now.contains(QStringLiteral("text No transactions yet")) || now.contains(QStringLiteral("text 0 records")) || now.contains(QStringLiteral("text 0 total")))) {
+                wrong = "no \"none\" before the wallet has synced";
+            } else if (wh == 1) {
+                wrong = "block 1 (nothing scanned) is not shown as a height";
+            }
+            if (wrong && !bad->contains(QLatin1String(wrong))) {
+                bad->insert(QLatin1String(wrong));
+                qInfo("tour:   wallet %.0f network %.0f sync %.1f", wh, nh, sync);
+                check(false, wrong);
+            }
+        });
+        t->start(100);
+        const QStringList pages{QStringLiteral("overview"), QStringLiteral("send"), QStringLiteral("receive"), QStringLiteral("history"),
+                                QStringLiteral("staking"), QStringLiteral("bns"), QStringLiteral("tokens"), QStringLiteral("contacts"),
+                                QStringLiteral("settings"), QStringLiteral("overview")};
+        auto tourPages = [this, pages](int ms) {
+            for (const QString &p : pages)
+                step(ms, [this, p] { setProp("page", p); });
+        };
+        const int net = qEnvironmentVariableIntValue("BELDEX_GUI_TOUR_NET");
+        step(1500, [this, dir, pw, net] { m_mgr.createWallet(dir, QStringLiteral("a"), pw, net); });
+        step(3000, [this] {
+            auto *w = m_mgr.wallet();
+            if (!w)
+                return;
+            connect(w, &Wallet::secretsReady, this, [this](const QVariantMap &m) { m_seed = m.value("seed").toString(); }, Qt::SingleShotConnection);
+            w->requestSecrets(QStringLiteral("violet-orbit-lantern-42"));
+        });
+        tourPages(900);
+        step(2000, [this, dir, pw, net] {
+            qInfo("value: ---- restore");
+            m_mgr.restoreFromSeed(dir, QStringLiteral("b"), pw, m_seed, net, qEnvironmentVariableIntValue("BELDEX_GUI_TOUR_RESTORE_HEIGHT"), {});
+        });
+        step(9000, [] {});
+        tourPages(900);
+        step(6000, [this, dir, pw, net] {
+            qInfo("value: ---- switch");
+            m_mgr.switchWallet(m_mgr.walletPath(dir, QStringLiteral("a")), pw, net);
+        });
+        // A rescan starts over on screen at once, never shows the old height or "synced" again until it is true, and
+        // another account's figures are its own even while the scan runs.
+        if (qEnvironmentVariableIsSet("BELDEX_GUI_TOUR_RESCAN")) {
+            auto early = std::make_shared<int>(0);
+            auto before = std::make_shared<double>(0);
+            step(7000, [this] { m_mgr.wallet()->addAccount(QStringLiteral("Second")); });
+            step(4000, [this, early, before] {
+                auto *w = m_mgr.wallet();
+                check(w->synchronized() && w->accounts().size() == 2, "synced, with two accounts, before the rescan");
+                *before = w->blockHeight();
+                qInfo("value: ---- rescan");
+                w->rescanBlockchainFrom(5400000);
+                check(!w->synchronized() && w->syncProgress() <= 0, "a rescan starts from the beginning");
+                connect(w, &Wallet::syncChanged, this, [w, early, before] {
+                    if (w->blockHeight() < *before - 100 && w->synchronized())
+                        ++*early;
+                });
+            });
+            step(2500, [this, before] {
+                auto *w = m_mgr.wallet();
+                qInfo("tour:   rescan at %.0f of %.0f", w->blockHeight(), w->daemonHeight());
+                check(w->blockHeight() < *before - 100, "the rescan's own height is shown, not the old one");
+                w->setAccountIndex(1);
+                const QVariantMap a = w->accounts().at(1).toMap();
+                check(w->subaddresses().size() == 1 && w->subaddresses().first().toMap().value("address") == a.value("address")
+                          && w->address() == a.value("address").toString() && w->balance() == a.value("balance").toString(),
+                      "the new account's address and balance show at once");
+            });
+            step(100, [this] { setProp("page", QStringLiteral("receive")); m_mgr.wallet()->setAccountIndex(0); });
+            step(3000, [this] { m_mgr.wallet()->addSubaddress(QStringLiteral("payer")); });
+            step(5000, [this] {
+                auto *w = m_mgr.wallet();
+                QObject *receive = nullptr;
+                std::function<void(QQuickItem *)> find = [&](QQuickItem *it) {
+                    if (it->metaObject()->indexOfProperty("wanted") >= 0 && it->metaObject()->indexOfProperty("selected") >= 0)
+                        receive = it;
+                    for (QQuickItem *c : it->childItems())
+                        find(c);
+                };
+                find(qobject_cast<QQuickWindow *>(m_engine.rootObjects().first())->contentItem());
+                check(receive && w->subaddresses().size() >= 2, "a subaddress was added during the scan");
+                if (!receive)
+                    return;
+                receive->setProperty("selected", 1);
+                emit w->accountIndexChanged();   // what a new balance does
+                check(receive->property("selected").toInt() == 1, "the shown address stays when a balance changes");
+                w->setAccountIndex(1);
+                check(receive->property("selected").toInt() == 0, "another account starts at its main address");
+            });
+            step(28000, [this, early] {
+                auto *w = m_mgr.wallet();
+                qInfo("tour:   rescan at %.0f of %.0f", w->blockHeight(), w->daemonHeight());
+                check(*early == 0, "never \"synced\" while the rescan was running");
+                check(w->blockHeight() > 5400000, "the rescan moves on");
+                disconnect(w, &Wallet::syncChanged, this, nullptr);
+                w->rescanBlockchainFrom(5400000);
+            });
+            step(400, [this] { m_mgr.closeWallet(); });
+            step(6000, [this, dir, pw, net] { m_mgr.openWallet(m_mgr.walletPath(dir, QStringLiteral("a")), pw, net); });
+            step(6000, [this, before] {
+                auto *w = m_mgr.wallet();
+                qInfo("tour:   reopened: height %.0f restore %.0f", w ? w->blockHeight() : -1, w ? w->restoreHeight() : -1);
+                check(w && !w->synchronized() && !w->balanceKnown() && w->restoreHeight() == 5400000 && w->blockHeight() < *before - 100,
+                      "a rescan cut short by closing goes on after reopening");
+            });
+        }
+        // BELDEX_GUI_TOUR_BEHIND: a file; while it exists the test node says it is still syncing. A rescan asked for then must
+        // wait, survive closing the app, and run once the node has caught up.
+        if (const QString flag = qEnvironmentVariable("BELDEX_GUI_TOUR_BEHIND"); !flag.isEmpty()) {
+            auto tip = std::make_shared<double>(0);
+            auto setBehind = [flag](bool on) { QFile f(flag); on ? void(f.open(QIODevice::WriteOnly)) : void(f.remove()); };
+            step(50000, [this, tip] {
+                auto *w = m_mgr.wallet();
+                *tip = w->blockHeight();
+                check(w->synchronized(), "synced before the rescan");
+                w->rescanBlockchainFrom(*tip + 5000000);
+                check(w->synchronized() && w->restoreHeight() < *tip, "a rescan from a block beyond the chain is refused");
+            });
+            step(100, [setBehind] { setBehind(true); });
+            step(33000, [this, tip] {   // core keeps the node's last height for 30 s
+                auto *w = m_mgr.wallet();
+                check(!w->synchronized() && w->connected(), "a node that is behind is not \"synced\"");
+                w->rescanBlockchainFrom(*tip - 20000);
+            });
+            step(14000, [this] {
+                check(!m_mgr.wallet()->synchronized(), "the rescan waits for the node");
+                m_mgr.closeWallet();
+            });
+            step(3000, [setBehind] { setBehind(false); });
+            step(500, [this, dir, pw, net] { m_mgr.openWallet(m_mgr.walletPath(dir, QStringLiteral("a")), pw, net); });
+            step(200, [this, tip] {
+                auto lowest = std::make_shared<double>(1e18);
+                auto early = std::make_shared<bool>(false);
+                auto hook = [this, lowest, early, tip](Wallet *w) {
+                    connect(w, &Wallet::syncChanged, this, [w, lowest, early, tip] {
+                        if (w->connected() && w->blockHeight() > 1)
+                            *lowest = std::min(*lowest, w->blockHeight());
+                        if (w->synchronized() && *lowest > *tip - 100)
+                            *early = true;
+                    });
+                };
+                if (m_mgr.wallet())
+                    hook(m_mgr.wallet());
+                else
+                    connect(&m_mgr, &WalletManager::walletOpened, this, [this, hook] { hook(m_mgr.wallet()); }, Qt::SingleShotConnection);
+                m_rescanLow = lowest;
+                m_rescanEarly = early;
+            });
+            step(60000, [this, tip] {
+                auto *w = m_mgr.wallet();
+                qInfo("tour:   lowest %.0f, now %.0f, tip %.0f, restore %.0f", *m_rescanLow, w->blockHeight(), *tip, w->restoreHeight());
+                check(*m_rescanLow < *tip - 100, "the rescan ran after reopening");
+                check(!*m_rescanEarly, "not \"synced\" before the rescan ran");
+                check(w->synchronized() && w->restoreHeight() == *tip - 20000, "it finished, and its starting block is kept");
+                m_mgr.closeWallet();
+            });
+            step(3000, [this, dir, pw, net] { m_mgr.openWallet(m_mgr.walletPath(dir, QStringLiteral("a")), pw, net); });
+            step(6000, [this, tip] {
+                check(m_mgr.wallet() && m_mgr.wallet()->restoreHeight() == *tip - 20000, "the starting block outlives a finished rescan");
+            });
+        }
+        // BELDEX_GUI_TOUR_NODE_PID: the node (or a relay to it) this wallet uses; it goes away while the wallet is synced.
+        if (const int pid = qEnvironmentVariableIntValue("BELDEX_GUI_TOUR_NODE_PID"); pid > 1) {
+            step(7000, [this, pid] {
+                check(m_mgr.wallet() && m_mgr.wallet()->synchronized(), "synced before the node goes away");
+                qInfo("value: ---- node gone");
+#ifdef Q_OS_UNIX
+                ::kill(pid, SIGKILL);
+#endif
+            });
+            step(50000, [this] {
+                auto *w = m_mgr.wallet();
+                check(w && !w->connected() && !w->synchronized(), "a lost node is shown as disconnected");
+                check(w && w->stakesLoaded() && w->bnsLoaded() && w->balanceKnown(), "what was known before stays");
+            });
+        }
+        step(7000, [this] { qInfo("value: ---- close"); m_mgr.closeWallet(); });
+        step(2500, [this] {
+            qInfo("tour: %s (%d failure%s)", m_failures ? "FAILED" : "OK", m_failures, m_failures == 1 ? "" : "s");
+            QCoreApplication::exit(m_failures ? 1 : 0);
+        });
+        next();
     }
 
     // BELDEX_GUI_TOUR=nodes (testnet; settings: testnetNode = a reachable testnet node, testnetNodeMode = hybrid):
@@ -1907,6 +2168,10 @@ public:
             startLocalNode(0);
             return;
         }
+        if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("values")) {
+            startValues();
+            return;
+        }
         if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("midscan")) {
             startMidScan();
             return;
@@ -2000,6 +2265,8 @@ private:
         if (!ok)
             ++m_failures;
     }
+    std::shared_ptr<double> m_rescanLow;
+    std::shared_ptr<bool> m_rescanEarly;
     void step(int delayMs, std::function<void()> fn) { m_steps.push_back({delayMs, std::move(fn)}); }
     void next()
     {

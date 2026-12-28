@@ -46,6 +46,7 @@ class Security : public QObject {
 
     // RPC password of the user's own node: kept in the credential store (or, without one, in memory for this run).
     Q_PROPERTY(QString nodePassword READ nodePassword NOTIFY nodePasswordChanged)
+    Q_PROPERTY(bool capabilitiesKnown READ capabilitiesKnown NOTIFY capabilitiesChanged)   // false while still looking
     Q_PROPERTY(bool nodePasswordPersistent READ nodePasswordPersistent NOTIFY capabilitiesChanged)
 
 public:
@@ -71,6 +72,7 @@ public:
     bool txApproval() const { return m_txApproval; }
     void setAutoLockMinutes(int minutes);
     QString nodePassword() const { return m_nodePassword; }
+    bool capabilitiesKnown() const { return m_capsKnown; }
     bool nodePasswordPersistent() const { return m_storeAvailable; }
 
     // {score 0-4, label, acceptable, hint}. acceptable = at least kMinPasswordLength characters, score >= 2 and
@@ -169,6 +171,7 @@ private:
     QDeadlineTimer m_approvalDeadline{0};   // expired until an approval is granted
     bool m_locked = false;
     int m_checking = 0;
+    bool m_capsKnown = false;
     bool m_storeAvailable = false;
     bool m_bioAvailable = false;
     bool m_bioPresent = false;

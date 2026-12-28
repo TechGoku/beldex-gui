@@ -8,7 +8,18 @@ BdxPage {
     readonly property var w: WalletManager.wallet
     property int selected: 0
     readonly property var current: w && w.subaddresses.length > selected ? w.subaddresses[selected] : ({ address: "", label: "", index: 0 })
-    readonly property string uri: w ? w.makePaymentUri(current.address, amount.text, memo.text) : ""
+    // Its own property: the wallet's signal also fires when only a balance changed, and the shown address must stay then.
+    readonly property int account: w ? w.accountIndex : 0
+    onAccountChanged: { wanted = 0; selected = 0 }
+    property int wanted: 0   // a new subaddress was asked for: select it once the list has grown to this many
+    Connections {
+        target: page.w
+        function onSubaddressesChanged() {
+            if (page.wanted > 0 && page.w.subaddresses.length >= page.wanted) { page.selected = page.w.subaddresses.length - 1; page.wanted = 0 }
+        }
+        function onError() { page.wanted = 0 }
+    }
+    readonly property string uri: w && current.address.length > 0 ? w.makePaymentUri(current.address, amount.text, memo.text) : ""
 
     title: "Receive BDX"
     subtitle: "Every subaddress points to this wallet. Use a new one per payer so payments can't be linked."
@@ -24,7 +35,7 @@ BdxPage {
         },
         BdxButton {
             text: "+ Account"
-            onClicked: { page.w.addAccount("Account " + page.w.accounts.length); App.toast("Account created", "ok") }
+            onClicked: { page.w.addAccount("Account " + page.w.accounts.length) }
         }
     ]
 
@@ -35,7 +46,7 @@ BdxPage {
         rowSpacing: 22
 
         Panel {
-            title: page.current.index === 0 ? "Primary address" : "Subaddress #" + page.current.index
+            title: page.current.address.length === 0 ? "Loading address…" : page.current.index === 0 ? "Primary address" : "Subaddress #" + page.current.index
             note: page.current.label
             Layout.preferredWidth: page.wide ? 420 : -1
             Layout.fillWidth: !page.wide
@@ -71,7 +82,7 @@ BdxPage {
             CopyField {
                 label: "Payment link"
                 value: page.uri
-                visible: amount.text.length > 0 || memo.text.length > 0
+                visible: page.uri.length > 0 && (amount.text.length > 0 || memo.text.length > 0)
                 valueColor: Theme.textDim
             }
         }
@@ -87,9 +98,10 @@ BdxPage {
                 compact: true
                 variant: "accent"
                 text: "+ New subaddress"
+                enabled: page.w && page.w.subaddressesLoaded
                 onClicked: {
+                    page.wanted = page.w.subaddresses.length + 1
                     page.w.addSubaddress("")
-                    page.selected = page.w.subaddresses.length
                 }
             }
 

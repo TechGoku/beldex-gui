@@ -175,7 +175,8 @@ void TokenRegistry::rpc(const QString &method, const QJsonObject &params, std::f
     connect(reply, &QNetworkReply::finished, this, [reply, done = std::move(done)] {
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError) {
-            done({}, reply->errorString());
+            qInfo("token registry: %s", qPrintable(reply->errorString()));
+            done({}, tr("The node did not answer"));
             return;
         }
         const QJsonObject o = QJsonDocument::fromJson(reply->readAll()).object();
@@ -213,6 +214,12 @@ void TokenRegistry::refresh()
             it = ids.contains(it.key()) ? std::next(it) : m_tokens.erase(it);
         m_queue = ids;
         m_total = int(ids.size());
+        if (ids.isEmpty()) {   // no token exists: that is the whole registry
+            m_loading = false;
+            m_updated = QDateTime::currentDateTime();
+            save();
+            emit changed();
+        }
         emit stateChanged();
         pump();
     });
@@ -239,8 +246,10 @@ void TokenRegistry::pump()
             if (m_queue.isEmpty() && m_inFlight == 0) {
                 m_loading = false;
                 if (m_failed)
-                    m_error = tr("%n token(s) could not be read; refresh to try again", nullptr, m_failed);
-                m_updated = QDateTime::currentDateTime();
+                    m_error = m_failed == 1 ? tr("1 token could not be read; refresh to try again")
+                                            : tr("%1 tokens could not be read; refresh to try again").arg(m_failed);
+                if (m_failed < m_total)   // nothing read is not a new copy
+                    m_updated = QDateTime::currentDateTime();
                 save();
                 emit changed();
                 emit stateChanged();

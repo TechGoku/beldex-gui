@@ -14,13 +14,19 @@ BdxPage {
         for (const t of w.tokens) if (t.tokenId === asset) return t
         return null
     }
-    readonly property string unit: token ? token.ticker : "BDX"
+    readonly property string unit: token ? token.ticker : asset === "" ? "BDX" : "…"
     readonly property int decimals: token ? token.decimals : 9
-    onTokenChanged: if (asset !== "" && token === null) asset = ""   // token spent or account switched
+    // Token spent, or not in the account switched to (known once its tokens are read). The amounts were in the token's
+    // units: they must not turn into BDX.
+    readonly property bool assetGone: w !== null && asset !== "" && token === null && w.tokensLoaded
+    onAssetGoneChanged: if (assetGone) {
+        asset = ""
+        for (let i = 0; i < recipients.count; ++i) recipients.setProperty(i, "amount", "")
+    }
 
     title: "Send " + unit
     subtitle: !w ? "" : "From account #" + w.accountIndex + " · unlocked "
-              + (token ? App.money(token.unlocked) + " " + token.ticker : App.money(w.unlockedBalance) + " BDX")
+              + (token ? App.money(token.unlocked) + " " + token.ticker : asset !== "" ? "—" : (w.balanceKnown ? App.money(w.unlockedBalance) + " BDX" : "—"))
 
     ListModel { id: recipients; ListElement { address: ""; amount: "" } }
 
@@ -33,8 +39,10 @@ BdxPage {
     function reset() {
         recipients.clear()
         recipients.append({ address: "", amount: "" })
+        inputsChanged()
     }
     // The fee needs the node (fork rules + base fee), so only ask once connected.
+    function inputsChanged() { feeEstimate = "—"; refreshFee() }   // the old figure was for something else
     function refreshFee() { if (w && w.connected && w.synchronized) w.estimateFee(recipients.count, flash.checked) }
 
     Connections {
@@ -79,12 +87,12 @@ BdxPage {
                 Layout.fillWidth: true
                 Caption { text: "Asset" }
                 BdxButton {
-                    text: (page.token ? page.token.ticker + "  ·  " + App.money(page.token.unlocked) + " unlocked" : "BDX") + "  ▾"
+                    text: (page.token ? page.token.ticker + "  ·  " + App.money(page.token.unlocked) + " unlocked" : page.unit) + "  ▾"
                     Layout.minimumWidth: implicitWidth  // the asset and its balance must not be cut off
                     onClicked: assetMenu.popup()
                 }
                 Mono {
-                    text: page.w.tokens.length === 0 ? "No privacy tokens in this account yet" : "Token transfers pay their fee in BDX"
+                    text: page.w.tokens.length === 0 ? (page.w.synchronized && page.w.tokensLoaded ? "No privacy tokens in this account yet" : "Token balances appear once the wallet has synced") : "Token transfers pay their fee in BDX"
                     color: Theme.textFaint
                     font.pixelSize: 11
                     elide: Text.ElideRight
@@ -146,7 +154,7 @@ BdxPage {
                         compact: true
                         visible: recipients.count > 1
                         Layout.topMargin: 18
-                        onClicked: { recipients.remove(rcpt.index); page.refreshFee() }
+                        onClicked: { recipients.remove(rcpt.index); page.inputsChanged() }
                     }
                 }
             }
@@ -157,7 +165,7 @@ BdxPage {
                     text: "+ Add recipient"
                     compact: true
                     enabled: recipients.count < 15
-                    onClicked: { recipients.append({ address: "", amount: "" }); page.refreshFee() }
+                    onClicked: { recipients.append({ address: "", amount: "" }); page.inputsChanged() }
                 }
                 Item { Layout.fillWidth: true }
             }
@@ -167,9 +175,9 @@ BdxPage {
             BdxSwitch {
                 id: flash
                 text: "Flash transaction"
-                description: "Confirmed by master node quorums in seconds instead of waiting for a block. Costs about 3× the normal fee."
+                description: "Confirmed by master node quorums in seconds instead of waiting for a block. The fee is the same: this wallet always pays the Flash rate."
                 Layout.fillWidth: true
-                onToggled: page.refreshFee()
+                onToggled: page.inputsChanged()
             }
 
             RowLayout {
@@ -179,12 +187,12 @@ BdxPage {
                 ColumnLayout {
                     spacing: 6
                     Caption { text: "Estimated fee" }
-                    Mono { text: page.feeEstimate + " BDX"; color: flash.checked ? Theme.amber : Theme.text; font.bold: true }
+                    Mono { text: page.feeEstimate === "—" ? "—" : page.feeEstimate + " BDX"; color: flash.checked ? Theme.amber : Theme.text; font.bold: true }
                 }
                 Item { Layout.fillWidth: true }
                 BdxButton {
                     text: page.asset === "" ? "Send all" : "Send all " + page.unit
-                    enabled: page.w.synchronized && !page.w.busy
+                    enabled: page.w.connected && page.w.synchronized && App.nodeReady && !page.w.busy && (page.asset === "" || page.token !== null)
                     // BDX: the whole balance to this account (as before). A token: all of it to the
                     // recipient above, or to this account when no single address is filled in.
                     onClicked: page.asset === "" ? page.w.createSweepAll(flash.checked)
@@ -193,14 +201,14 @@ BdxPage {
                 BdxButton {
                     text: page.w.busy ? page.w.busyText : "Review & send"
                     variant: "primary"
-                    enabled: page.w.connected && page.w.synchronized && App.nodeReady && !page.w.busy
+                    enabled: page.w.connected && page.w.synchronized && App.nodeReady && !page.w.busy && (page.asset === "" || page.token !== null)
                     onClicked: page.asset === "" ? page.w.createTransaction(page.destinations(), flash.checked)
                         : page.w.createTransaction(page.destinations(), flash.checked, page.asset)
                 }
             }
             Mono {
                 visible: !page.w.synchronized || !App.nodeReady
-                text: !App.nodeReady ? "Sending unlocks once the local node has caught up with the network."
+                text: !App.nodeReady ? (DaemonManager.targetHeight > 0 ? "Sending unlocks once the local node has caught up with the network." : "Sending unlocks once the local node has checked with its peers.")
                     : page.w.connected ? "Sending unlocks once the wallet has finished syncing." : "Connect to a node first (Settings › Node)."
                 color: Theme.amber
                 font.pixelSize: 11
@@ -212,8 +220,9 @@ BdxPage {
             Layout.preferredWidth: page.wide ? 360 : -1
             Layout.fillWidth: !page.wide
             Layout.alignment: Qt.AlignTop
-            KeyValue { key: "Base fee"; keyWidth: 120; value: "0.0001 BDX / output\n+ 0.006666 BDX / kB" }
-            KeyValue { key: "Flash fee"; keyWidth: 120; value: "0.0003 BDX / output\n+ 0.019998 BDX / kB" }
+            // What a transfer from this wallet pays (the Flash rate, 3 × the network's minimum), by hard fork.
+            KeyValue { key: "Fee"; keyWidth: 120
+                       value: page.w.hardFork <= 0 ? "—" : (page.w.hardFork >= 22 ? "0.03" : "0.0003") + " BDX / output\n+ a part for its size" }
             KeyValue { key: "Unlock"; keyWidth: 120; value: "10 blocks (~5 min)" }
             KeyValue { key: "Block time"; keyWidth: 120; value: "30 seconds" }
             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
@@ -234,7 +243,7 @@ BdxPage {
             model: page.w && page.w.tokensEnabled ? page.w.tokens : []
             delegate: BdxMenuItem {
                 required property var modelData
-                text: modelData.ticker + "  ·  " + modelData.unlocked + " unlocked" + (modelData.fullName ? "  ·  " + modelData.fullName : "")
+                text: modelData.ticker + "  ·  " + App.money(modelData.unlocked) + " unlocked" + (modelData.fullName ? "  ·  " + modelData.fullName : "")
                 active: page.asset === modelData.tokenId
                 onTriggered: page.asset = modelData.tokenId
             }

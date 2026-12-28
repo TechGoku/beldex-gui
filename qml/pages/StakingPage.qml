@@ -6,6 +6,8 @@ BdxPage {
     id: page
     wideAt: 1060   // two columns need this much room
     readonly property var w: WalletManager.wallet
+    // Core always stakes from account #0, whichever account is selected. "" = not known yet.
+    readonly property string available: w && w.balanceKnown && w.accounts.length ? w.accounts[0].unlocked : ""
 
     title: "Master nodes"
     subtitle: "Stake BDX to a master node to earn a share of its block rewards. Your BDX never leave your wallet."
@@ -13,10 +15,10 @@ BdxPage {
     StatGrid {
         Layout.fillWidth: true
         columns: 4
-        StatTile { label: "Staked by you"; value: App.money(page.w.stakedBalance); unit: "BDX"; valueColor: Theme.green }
-        StatTile { label: "Your stakes"; value: String(page.w.stakes.length); sub: page.w.stakes.filter(s => s.state === "active").length + " active" }
+        StatTile { label: "Staked by you"; loading: !page.w.stakesLoaded; value: App.money(page.w.stakedBalance); unit: loading ? "" : "BDX"; valueColor: Theme.green; sub: loading ? "known once synced" : "" }
+        StatTile { label: "Your stakes"; loading: !page.w.stakesLoaded; value: String(page.w.stakes.length); sub: loading ? "known once synced" : page.w.stakes.filter(s => s.state === "active").length + " active" }
         StatTile { label: "Staking requirement"; value: "10,000"; unit: "BDX"; sub: "full master node (operators can share it)" }
-        StatTile { label: "Available to stake"; value: App.money(page.w.unlockedBalance); unit: "BDX"; sub: "unlocked balance" }
+        StatTile { label: "Available to stake"; loading: page.available === ""; value: App.money(page.available); unit: loading ? "" : "BDX"; sub: page.w.accounts.length > 1 ? "unlocked in account #0" : "unlocked balance" }
     }
 
     GridLayout {
@@ -68,7 +70,7 @@ BdxPage {
                             Layout.fillWidth: true
                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: App.openMasterNode(st.modelData.masterNodeKey) }
                         }
-                        Mono { text: st.modelData.amount; font.bold: true; Layout.preferredWidth: 120; horizontalAlignment: Text.AlignRight }
+                        Mono { text: App.money(st.modelData.amount); font.bold: true; Layout.preferredWidth: 120; horizontalAlignment: Text.AlignRight }
                         ColumnLayout {
                             Layout.preferredWidth: 130
                             spacing: 2
@@ -81,7 +83,8 @@ BdxPage {
                             }
                             Mono {
                                 visible: st.modelData.unlockHeight > 0
-                                text: "unlocks " + App.heightToDate(st.modelData.unlockHeight)
+                                readonly property string day: App.heightToDate(st.modelData.unlockHeight)
+                                text: day ? "unlocks ≈ " + day : "unlocks at block " + App.fmtHeight(st.modelData.unlockHeight)
                                 color: Theme.textFaint
                                 font.pixelSize: 10
                             }
@@ -99,7 +102,7 @@ BdxPage {
             }
             Mono {
                 visible: page.w.stakes.length === 0
-                text: page.w.synchronized ? "You are not staking to any master node." : "Stakes appear after the wallet has synced."
+                text: page.w.stakesLoaded ? "You are not staking to any master node." : page.w.synchronized ? "Reading your stakes…" : "Stakes appear after the wallet has synced."
                 color: Theme.textFaint
                 font.italic: true
                 Layout.margins: Theme.pad
@@ -126,11 +129,12 @@ BdxPage {
                 placeholderText: "0.00"
                 suffix: "BDX"
                 validator: RegularExpressionValidator { regularExpression: /^\d{0,10}(\.\d{0,9})?$/ }
-                help: "Available: " + App.money(page.w.unlockedBalance) + " BDX"
+                help: page.available === "" ? "" : "Available: " + App.money(page.available) + " BDX" + (page.w.accounts.length > 1 ? " (stakes are paid from account #0)" : "")
                 trailing: BdxButton {
                     compact: true
                     text: "Max"
-                    onClicked: stakeAmount.text = page.w.unlockedBalance.replace(/,/g, "")
+                    enabled: page.available !== ""
+                    onClicked: stakeAmount.text = page.available.replace(/,/g, "")
                 }
             }
             BdxButton {
@@ -138,7 +142,7 @@ BdxPage {
                 variant: "primary"
                 Layout.fillWidth: true
                 enabled: WalletManager.masterNodeKeyValid(mnKey.text) && WalletManager.amountValid(stakeAmount.text)
-                         && page.w.synchronized && !page.w.busy
+                         && page.w.connected && page.w.synchronized && App.nodeReady && !page.w.busy
                 onClicked: page.w.stake(mnKey.text, stakeAmount.text)
             }
             Mono {

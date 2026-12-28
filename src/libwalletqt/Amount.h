@@ -18,6 +18,11 @@ namespace bdx {
 inline QString formatAtomic(quint64 atomic, int maxDecimals = 4, bool group = true)
 {
     const quint64 whole = atomic / kAtomicPerBdx;
+    if (maxDecimals > 0 && maxDecimals < kDecimals && atomic && !whole) {   // small is not nothing: 0.00005, not 0.00
+        const QString all = QStringLiteral("%1").arg(atomic, kDecimals, 10, QLatin1Char('0'));
+        if (all.left(maxDecimals).count(QLatin1Char('0')) == maxDecimals)
+            maxDecimals = kDecimals;
+    }
     QString frac = QStringLiteral("%1").arg(atomic % kAtomicPerBdx, kDecimals, 10, QLatin1Char('0')).left(maxDecimals);
     while (frac.size() > 2 && frac.endsWith(QLatin1Char('0')))
         frac.chop(1);
@@ -35,6 +40,11 @@ inline QString formatUnits(quint64 atomic, int decimals, int maxDecimals = 4, bo
     for (int i = 0; i < decimals; ++i)
         div *= 10;
     const quint64 whole = atomic / div;
+    if (maxDecimals > 0 && maxDecimals < decimals && atomic && !whole) {
+        const QString all = QStringLiteral("%1").arg(atomic, decimals, 10, QLatin1Char('0'));
+        if (all.left(maxDecimals).count(QLatin1Char('0')) == maxDecimals)
+            maxDecimals = decimals;
+    }
     QString frac = QStringLiteral("%1").arg(atomic % div, decimals, 10, QLatin1Char('0')).left(maxDecimals);
     while (frac.size() > std::min(2, decimals) && frac.endsWith(QLatin1Char('0')))
         frac.chop(1);

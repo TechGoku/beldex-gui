@@ -63,7 +63,7 @@ struct TokenBalance {
     QString ticker;
     quint64 balance = 0;
     quint64 unlocked = 0;
-    int decimals = 0;
+    int decimals = 0;   // -1: not known, the node did not answer
 };
 
 struct TokenInfo {
@@ -296,7 +296,8 @@ public:
                                                      const QString &spendKey) = 0;
     virtual bool closeWallet(std::unique_ptr<IWallet> wallet, bool store) = 0;
     virtual bool verifyPassword(const QString &keysFile, const QString &password) = 0;
-    virtual quint64 estimateHeightForDate(NetType net, const QDate &date) const = 0;
+    // -1: no estimate (not a date, in the future, or not mainnet).
+    virtual qint64 estimateHeightForDate(NetType net, const QDate &date) const = 0;
 
     // pure helpers (no wallet needed)
     virtual QString displayAmount(quint64 atomic) const = 0;

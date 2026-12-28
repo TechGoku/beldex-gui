@@ -57,7 +57,7 @@ QStringList TransactionHistoryModel::tokenIds() const
     return out;
 }
 
-void TransactionHistoryModel::setTokenMeta(QHash<QString, TokenMeta> meta)
+bool TransactionHistoryModel::setTokenMeta(QHash<QString, TokenMeta> meta)
 {
     bool same = meta.size() == m_tokenMeta.size();
     for (auto it = meta.cbegin(); same && it != meta.cend(); ++it) {
@@ -65,10 +65,17 @@ void TransactionHistoryModel::setTokenMeta(QHash<QString, TokenMeta> meta)
         same = old != m_tokenMeta.cend() && old->ticker == it->ticker && old->decimals == it->decimals;
     }
     if (same)
-        return;
+        return false;
     m_tokenMeta = std::move(meta);
     if (m_hasTokens && !m_view.empty())
         emit dataChanged(index(0), index(int(m_view.size()) - 1), {AmountRole, UnitRole});
+    return true;
+}
+
+bool TransactionHistoryModel::amountKnown(const TxRecord &t) const
+{
+    const auto it = m_tokenMeta.constFind(t.tokenId);
+    return t.tokenId.isEmpty() || (it != m_tokenMeta.cend() && it->decimals >= 0);
 }
 
 QVariantMap TransactionHistoryModel::toMap(const TxRecord &t) const
@@ -215,19 +222,19 @@ QVariantMap TransactionHistoryModel::get(int row) const
 QString TransactionHistoryModel::exportCsv() const
 {
     // Token columns only appear when the history has token transfers (testnet), so BDX-only exports are unchanged.
-    QString out = m_hasTokens ? QStringLiteral("date,height,direction,type,amount,fee_bdx,txid,payment_id,note,unit,token_id\n")
-                              : QStringLiteral("date,height,direction,type,amount_bdx,fee_bdx,txid,payment_id,note\n");
+    QString out = m_hasTokens ? QStringLiteral("date,height,direction,type,amount,fee_bdx,txid,payment_id,note,unit,token_id,status\n")
+                              : QStringLiteral("date,height,direction,type,amount_bdx,fee_bdx,txid,payment_id,note,status\n");
     auto esc = [](QString v) {
         v.replace(QLatin1Char('"'), QStringLiteral("\"\""));
         return QLatin1Char('"') + v + QLatin1Char('"');
     };
     for (const auto &t : m_all)
-        out += QStringList{t.timestamp.toUTC().toString(Qt::ISODate), QString::number(t.blockHeight),
+        out += QStringList{t.timestamp.toUTC().toString(Qt::ISODate), t.pending || t.failed ? QString() : QString::number(t.blockHeight),
                            t.incoming ? QStringLiteral("in") : QStringLiteral("out"), kindName(t),
                            t.tokenId.isEmpty() ? bdx::formatAtomic(t.amount, 9, false) : QString(amountText(t, 18)).remove(QLatin1Char(',')),
                            bdx::formatAtomic(t.fee, 9, false), t.hash, t.paymentId, esc(t.description)}
                        .join(QLatin1Char(',')) +
                (m_hasTokens ? QLatin1Char(',') + esc(unit(t)) + QLatin1Char(',') + t.tokenId : QString()) +
-               QLatin1Char('\n');
+               (t.failed ? QStringLiteral(",failed\n") : t.pending ? QStringLiteral(",pending\n") : QStringLiteral(",confirmed\n"));
     return out;
 }

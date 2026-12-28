@@ -13,6 +13,7 @@ BdxDialog {
     property int target: -1
     property var sibling: ({})
     property string probeAddress: ""
+    property var probeList: []
     property double nodeHeight: 0
     readonly property var w: WalletManager.wallet
     readonly property int current: w ? w.netType : -1
@@ -46,6 +47,7 @@ BdxDialog {
         const list = custom.length ? [custom] : App.publicNodesFor(net)
         if (list.length > 0 && App.nodeModeFor(net) !== "local") {
             probeAddress = list[0]
+            probeList = list.slice(1)
             DaemonManager.probe(probeAddress, net)
         } else {
             scan.current = "full"
@@ -59,7 +61,9 @@ BdxDialog {
         if (isNew) {
             if (scan.current === "new") {
                 if (nodeHeight <= 0) {
-                    pw.error = "Still asking the " + targetName.toLowerCase() + " node for its height. Try again, or pick another start."
+                    pw.error = probeAddress.length > 0
+                        ? "Still asking the " + targetName.toLowerCase() + " node for its height. Try again, or pick another start."
+                        : "No " + targetName.toLowerCase() + " node answered. Pick Full history or a block."
                     return
                 }
                 height = Math.max(0, nodeHeight - 20)   // a little margin for blocks mined meanwhile
@@ -67,6 +71,10 @@ BdxDialog {
                 height = parseInt(heightField.text, 10)
                 if (isNaN(height) || height < 0) {
                     heightField.error = "Enter a block number"
+                    return
+                }
+                if (nodeHeight > 0 && height > nodeHeight) {
+                    heightField.error = "The chain has only " + App.fmtHeight(nodeHeight) + " blocks"
                     return
                 }
             }
@@ -88,6 +96,10 @@ BdxDialog {
             root.probeAddress = ""
             if (ok && height > 0) {
                 root.nodeHeight = height
+            } else if (root.probeList.length > 0) {   // that one is down: ask the next
+                root.probeAddress = root.probeList[0]
+                root.probeList = root.probeList.slice(1)
+                DaemonManager.probe(root.probeAddress, root.target)
             } else if (scan.current === "new") {
                 scan.current = "full"
             }

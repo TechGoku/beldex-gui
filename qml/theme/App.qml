@@ -145,6 +145,9 @@ QtObject {
     property bool usingLocalNode: nodeState === "local" || nodeState === "local-starting"
     // A local node that is still catching up can't give the wallet a true balance yet.
     readonly property bool nodeReady: !usingLocalNode || DaemonManager.synchronized
+    // Still finding or asking a node: neither connected nor "offline" yet.
+    readonly property bool connecting: nodeState === "probing" || nodeState === "local-starting"
+                                       || (WalletManager.wallet ? WalletManager.wallet.connecting : false)
     property var _candidates: []
     property int _connectNet: 0
 
@@ -163,6 +166,9 @@ QtObject {
         // hybrid: run the local node, but use a remote node until it has caught up (see _daemonEvents).
         if (mode === "hybrid")
             DaemonManager.start(w.netType, settings.daemonDataDir, _localNodeArgs(w.netType))
+        _connectRemote(w, mode)
+    }
+    function _connectRemote(w, mode) {
         // auto / hybrid: the configured node, then the public list. remote: only the configured node
         // (the public list only if none is configured). Never starts beldexd on its own.
         const custom = nodeFor(w.netType)
@@ -201,9 +207,15 @@ QtObject {
         nodeState = "local-starting"
         DaemonManager.start(net, settings.daemonDataDir, _localNodeArgs(net))
     }
-    // Local + remote: once the local node has caught up, move the wallet from the remote node to it.
+    // Local + remote: once the local node has caught up, move the wallet from the remote node to it (and back, should
+    // it turn out to be behind after all).
     function _maybeUseSyncedLocal() {
         const w = WalletManager.wallet
+        if (w && nodeState === "local" && nodeModeFor(w.netType) === "hybrid"
+                && (DaemonManager.running ? DaemonManager.targetHeight > DaemonManager.height + 20 : !DaemonManager.starting)) {
+            _connectRemote(w, "hybrid")
+            return
+        }
         if (!w || nodeModeFor(w.netType) !== "hybrid" || usingLocalNode || !DaemonManager.synchronized
                 || DaemonManager.netType !== w.netType)
             return
@@ -264,6 +276,8 @@ QtObject {
             if (app.usingLocalNode) {
                 app.toast(message, "error")
                 app.nodeState = ""
+                if (w && app.nodeModeFor(w.netType) === "hybrid")
+                    app._connectRemote(w, "hybrid")   // not connectWallet(): that would start a crashing beldexd again
             } else if (w && app.nodeModeFor(w.netType) === "hybrid") {
                 // Local + remote: the wallet carries on with the remote node; only report the local failure.
                 app.toast("Local node: " + message, "error")
@@ -278,6 +292,12 @@ QtObject {
 
     // --- formatting ------------------------------------------------------------------------------
     function money(v) { return settings.hideBalance ? "••••••" : v }
+    // Progress 0..1 (negative: unknown) of something not finished: rounded down, so 100 is only ever said when done.
+    function percent(p, digits) {
+        if (!(p >= 0)) return "—"
+        const f = Math.pow(10, digits)
+        return (Math.min(100 * f - 1, Math.floor(p * 100 * f)) / f).toFixed(digits)
+    }
     // Seconds left -> "about 5 min left" (empty while unknown).
     function fmtTimeLeft(s) {
         if (!(s >= 0)) return ""
@@ -291,8 +311,8 @@ QtObject {
     // Block height -> approx. date, using Beldex's 30 s block time.
     function heightToDate(h) {
         const w = WalletManager.wallet
-        if (!w || w.daemonHeight <= 0) return ""
-        const d = new Date(Date.now() + (h - w.daemonHeight) * 30 * 1000)
+        if (!w || w.estimatedHeight <= 0) return ""
+        const d = new Date(Date.now() + (h - w.estimatedHeight) * 30 * 1000)
         return d.toISOString().slice(0, 10)
     }
 }

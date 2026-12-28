@@ -139,6 +139,7 @@ Security::Security(QObject *parent) : QObject(parent), m_bio(new BiometricAuth(t
                     return c;
                 },
                 [this](Caps c) {
+                    m_capsKnown = true;
                     m_storeAvailable = c.store;
                     m_bioAvailable = c.bio && c.store;  // opening a wallet with it needs both
                     m_bioPresent = c.bio;               // unlock and approval of an open wallet need only the OS check

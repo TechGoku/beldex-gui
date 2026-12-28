@@ -5,7 +5,8 @@ import BeldexGui
 Rectangle {
     property string kind: "in"
     property bool pending: false
-    readonly property color tone: pending ? Theme.amber : Theme.kindColor(kind)
+    property bool failed: false     // dropped by the network: it will never confirm
+    readonly property color tone: failed ? Theme.red : pending ? Theme.amber : Theme.kindColor(kind)
     implicitWidth: t.implicitWidth + 14
     implicitHeight: 20
     color: "transparent"
@@ -14,7 +15,7 @@ Rectangle {
         textFormat: Text.PlainText  // chain/node data must never render as markup
         id: t
         anchors.centerIn: parent
-        text: parent.pending ? "PENDING" : Theme.kindLabel(parent.kind)
+        text: parent.failed ? "FAILED" : parent.pending ? "PENDING" : Theme.kindLabel(parent.kind)
         color: parent.tone
         font.family: Theme.display
         font.pixelSize: 8

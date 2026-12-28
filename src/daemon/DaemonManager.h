@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #pragma once
 
+#include <QElapsedTimer>
 #include <QObject>
 #include <QPointer>
 #include <QProcess>
@@ -58,11 +59,15 @@ public:
     double height() const { return double(m_height); }
     double targetHeight() const { return double(m_target); }
     // A node that has never reached a peer reports target 0 at block 1; that is "no network", not synced.
+    // Target 0 with peers is what a synced node says, but also one that has only just met its first peer and hasn't
+    // heard yet how far behind it is: believe it once it has lasted.
     bool synchronized() const
     {
         if (!m_running || m_height <= 1)
             return false;
-        return m_target == 0 ? m_peers > 0 : m_height >= m_target;
+        if (m_target)
+            return m_height >= m_target;
+        return m_peers > 0 && m_settling.isValid() && m_settling.elapsed() >= kSettleMs;
     }
     double syncProgress() const;
     int peers() const { return m_peers; }
@@ -128,7 +133,10 @@ private:
 #ifdef Q_OS_WIN
     void *m_job = nullptr;    // job object that kills beldexd if the app dies
 #endif
+    static constexpr int kSettleMs = 30000;
     quint64 m_height = 0, m_target = 0;
+    QElapsedTimer m_settling;    // since when the node has had peers and no target
+    QElapsedTimer m_upSince;     // since when its RPC answers
     int m_peers = 0;
     QString m_error, m_binary, m_dataDir;
 };

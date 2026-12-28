@@ -15,6 +15,7 @@
 #include <QStandardPaths>
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <utility>
 
@@ -45,6 +46,7 @@ DaemonManager::DaemonManager(QObject *parent) : QObject(parent), m_net_(new QNet
     m_binary = findBinary();
     m_poll.setInterval(3000);
     connect(&m_poll, &QTimer::timeout, this, &DaemonManager::poll);
+    connect(this, &DaemonManager::stateChanged, this, &DaemonManager::statusChanged);   // statusText says both
 }
 
 DaemonManager::~DaemonManager()
@@ -85,13 +87,16 @@ QString DaemonManager::statusText() const
 {
     if (!m_running)
         return m_starting ? tr("Starting local node…") : tr("Local node stopped");
+    const QString peers = m_peers == 1 ? tr("1 peer") : tr("%1 peers").arg(m_peers);
     if (m_peers == 0 && !synchronized())
-        return m_net == 1 ? tr("Local testnet node can't reach any peers · block %1 (add a testnet peer in Settings › Node)").arg(m_height)
+        return m_net == 1 && m_upSince.isValid() && m_upSince.elapsed() > 60000 ? tr("Local testnet node can't reach any peers · block %1 (add a testnet peer in Settings › Node)").arg(m_height)
                           : tr("Local node looking for peers · block %1").arg(m_height);
-    if (!synchronized())
-        return tr("Local node syncing %1% · %2 / %3 · %4 peers")
-            .arg(syncProgress() * 100, 0, 'f', 1).arg(m_height).arg(m_target).arg(m_peers);
-    return tr("Local node synced · block %1 · %2 peers").arg(m_height).arg(m_peers);
+    if (!synchronized() && !m_target)
+        return tr("Local node checking with its peers · block %1 · %2").arg(m_height).arg(peers);
+    if (!synchronized())   // rounded down: 100% is for a synced node
+        return tr("Local node syncing %1% · %2 / %3 · %4")
+            .arg(std::min(99.9, std::floor(syncProgress() * 1000) / 10), 0, 'f', 1).arg(m_height).arg(m_target).arg(peers);
+    return tr("Local node synced · block %1 · %2").arg(m_height).arg(peers);
 }
 
 QString DaemonManager::logPath() const
@@ -137,8 +142,11 @@ void DaemonManager::setRunning(bool running)
     if (running == m_running)
         return;
     m_running = running;
-    if (running)
+    m_settling.invalidate();
+    if (running) {
         m_starting = false;
+        m_upSince.start();
+    }
     emit stateChanged();
     emit statusChanged();
 }
@@ -424,6 +432,10 @@ void DaemonManager::poll()
         m_target = quint64(r.value("target_height").toDouble());
         m_peers = r.value("outgoing_connections_count").toInt() + r.value("incoming_connections_count").toInt();
         setRunning(true);
+        if (m_target || m_peers == 0)
+            m_settling.invalidate();
+        else if (!m_settling.isValid())
+            m_settling.start();
         emit statusChanged();
         if (!m_announced) {
             m_announced = true;

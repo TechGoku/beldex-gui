@@ -21,6 +21,45 @@
 #include <QQuickStyle>
 #include <QSettings>
 
+#if defined(Q_OS_UNIX)
+#include <QSocketNotifier>
+
+#include <cerrno>
+#include <csignal>
+#include <fcntl.h>
+#include <unistd.h>
+
+// Logging out, shutting down, `kill` and Ctrl+C ask the app to end with a signal, whose default is to die at once, without
+// saving the open wallet. Turn it into a normal quit. A handler may do next to nothing, so it only writes to a pipe.
+static int s_quitPipe[2] = {-1, -1};
+static void onQuitSignal(int)
+{
+    const int saved = errno;   // the thread this interrupts may be about to read it
+    const char c = 1;
+    [[maybe_unused]] const auto n = ::write(s_quitPipe[1], &c, 1);
+    errno = saved;
+}
+static void quitOnSignals(QObject *parent)
+{
+    if (::pipe(s_quitPipe) != 0)
+        return;
+    for (int fd : s_quitPipe) {
+        ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+        ::fcntl(fd, F_SETFL, O_NONBLOCK);
+    }
+    auto *n = new QSocketNotifier(s_quitPipe[0], QSocketNotifier::Read, parent);
+    QObject::connect(n, &QSocketNotifier::activated, parent, [] {
+        char buf[16];
+        while (::read(s_quitPipe[0], buf, sizeof buf) > 0) {
+        }
+        QCoreApplication::quit();   // like closing the window: Main.qml saves the wallet first
+    });
+    for (int sig : {SIGTERM, SIGINT, SIGHUP})
+        if (std::signal(sig, onQuitSignal) == SIG_IGN)
+            std::signal(sig, SIG_IGN);   // started with nohup: stay
+}
+#endif
+
 int main(int argc, char *argv[])
 {
     // Before anything is written or loaded: private files, no core dumps, no debugger attach, safe DLL search.
@@ -62,6 +101,9 @@ int main(int argc, char *argv[])
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app, [] { QCoreApplication::exit(1); },
                      Qt::QueuedConnection);
     engine.loadFromModule("BeldexGui", "Main");
+#if defined(Q_OS_UNIX)
+    quitOnSignals(&app);
+#endif
 
     std::unique_ptr<ScreenshotTour> tour;
     if (const QString dir = qEnvironmentVariable("BELDEX_GUI_SHOTS"); !dir.isEmpty()) {

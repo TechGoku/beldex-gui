@@ -197,7 +197,9 @@ ApplicationWindow {
             toasts.show(success ? message + (txids.length ? " · " + txids[0].slice(0, 12) + "…" : "") : message,
                         success ? "ok" : "error")
         }
-        function onMoneyReceived(txid, amount) { if (!Security.locked) toasts.show("Received " + amount + " BDX", "ok") }
+        function onMoneyReceived(txid, amount, unit) {
+            if (!Security.locked) toasts.show(amount.length ? "Received " + App.money(amount) + " " + unit : "Received a token payment", "ok")
+        }
     }
 
     // Quitting saves the wallet and stops a local node we started. Both take seconds, so do them in the

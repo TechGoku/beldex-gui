@@ -47,7 +47,9 @@ BdxPage {
 
             Panel {
                 title: "Node"
-                note: App.usingLocalNode ? "local node" : page.w.connected ? "connected" : "disconnected"
+                note: App.usingLocalNode ? (DaemonManager.starting ? "local node starting" : !DaemonManager.running ? "local node stopped"
+                                            : DaemonManager.synchronized ? "local node" : "local node syncing")
+                    : App.nodeState === "probing" ? "finding a node…" : page.w.connected ? "connected" : App.connecting ? "connecting…" : "disconnected"
                 Layout.fillWidth: true
 
                 readonly property int net: page.w.netType
@@ -123,7 +125,7 @@ BdxPage {
                             label: "RPC password"
                             text: Security.nodePassword
                             echoMode: TextInput.Password
-                            help: Security.nodePasswordPersistent ? "Kept in the system keyring, not in the settings file."
+                            help: !Security.capabilitiesKnown ? "Checking the system keyring…" : Security.nodePasswordPersistent ? "Kept in the system keyring, not in the settings file."
                                                                   : "No system keyring found: kept only until the app closes."
                             Layout.fillWidth: true
                         }
@@ -259,7 +261,7 @@ BdxPage {
                     BdxButton {
                         text: "Sign with this wallet"
                         variant: "accent"
-                        enabled: msg.text.length > 0
+                        enabled: msg.text.length > 0 && !page.w.watchOnly   // a view-only wallet has no key to sign with
                         onClicked: page.w.requestSignMessage(msg.text)
                     }
                     Item { Layout.fillWidth: true }
@@ -323,10 +325,19 @@ BdxPage {
                     visible: page.secrets.seed !== undefined
                     spacing: 12
                     Layout.fillWidth: true
-                    CopyField { label: "Mnemonic seed (" + (page.secrets.seedLanguage || "") + ")"; value: page.secrets.seed || ""; secret: true; valueColor: Theme.amber }
+                    Mono {
+                        visible: !page.secrets.seed
+                        text: page.w.watchOnly ? "A view-only wallet has no seed and no secret spend key."
+                                               : "This wallet was restored from its keys, so it has no seed. Keep both secret keys."
+                        color: Theme.amber
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+                    CopyField { visible: !!page.secrets.seed; label: "Mnemonic seed" + (page.secrets.seedLanguage ? " (" + page.secrets.seedLanguage + ")" : ""); value: page.secrets.seed || ""; secret: true; valueColor: Theme.amber }
                     CopyField { label: "Secret view key"; value: page.secrets.secretViewKey || ""; secret: true }
                     CopyField { label: "Public view key"; value: page.secrets.publicViewKey || "" }
-                    CopyField { label: "Secret spend key"; value: page.secrets.secretSpendKey || ""; secret: true; valueColor: Theme.amber }
+                    CopyField { visible: !page.w.watchOnly; label: "Secret spend key"; value: page.secrets.secretSpendKey || ""; secret: true; valueColor: Theme.amber }
                     CopyField { label: "Public spend key"; value: page.secrets.publicSpendKey || "" }
                     BdxButton { text: "Hide secrets"; onClicked: page.hideSecrets() }
                 }
@@ -410,7 +421,7 @@ BdxPage {
                     }
                 }
                 Mono {
-                    visible: !Security.biometricPresent
+                    visible: Security.capabilitiesKnown && !Security.biometricPresent
                     text: Qt.platform.os === "linux"
                         ? "Fingerprint unlock and approval appear here when the computer has a fingerprint reader with a finger enrolled (fprintd)."
                         : "Unlock with Windows Hello or Touch ID isn't available in this build."
@@ -469,7 +480,7 @@ BdxPage {
         objectName: "rescanDialog"
         title: "Rescan blockchain"
         dialogWidth: 520
-        onOpened: { rescanHeight.text = String(page.w.restoreHeight); rescanDate.text = "" }
+        onOpened: { rescanHeight.text = String(page.w.restoreHeight); rescanDate.text = ""; rescanDate.error = "" }
         Mono {
             text: "Forgets what this wallet has scanned and scans again from the block below. Use it if your balance "
                 + "looks wrong, or if a restored wallet skipped its history. Block 0 scans the whole chain (about an hour)."
@@ -483,6 +494,8 @@ BdxPage {
             BdxTextField {
                 id: rescanHeight
                 label: "Start at block"
+                readonly property bool beyond: page.w.daemonHeight > 0 && Number(text || 0) > page.w.daemonHeight
+                error: beyond ? "The chain has only " + App.fmtHeight(page.w.daemonHeight) + " blocks" : ""
                 validator: IntValidator { bottom: 0 }
                 Layout.fillWidth: true
             }
@@ -491,9 +504,13 @@ BdxPage {
                 label: "…or date (YYYY-MM-DD)"
                 placeholderText: "2024-01-31"
                 Layout.preferredWidth: 220
+                visible: page.w.netType === 0   // dates can only be turned into blocks on mainnet
                 field.onTextEdited: {
-                    if (/^\d{4}-\d{2}-\d{2}$/.test(field.text))
-                        rescanHeight.text = String(WalletManager.estimateHeightForDate(page.w.netType, field.text))
+                    rescanDate.error = ""
+                    if (!/^\d{4}-\d{2}-\d{2}$/.test(field.text)) return
+                    const h = WalletManager.estimateHeightForDate(page.w.netType, field.text)
+                    if (h >= 0) rescanHeight.text = String(h)
+                    else rescanDate.error = "Enter a date in the past"
                 }
             }
         }
@@ -504,7 +521,7 @@ BdxPage {
             BdxButton {
                 text: "Rescan"
                 variant: "primary"
-                enabled: rescanHeight.text.length > 0
+                enabled: rescanHeight.text.length > 0 && !rescanHeight.beyond && page.w.connected && !page.w.busy   // core drops a rescan it can't start
                 onClicked: { page.w.rescanBlockchainFrom(Number(rescanHeight.text)); rescanDialog.close(); App.go("overview") }
             }
         ]

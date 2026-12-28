@@ -51,6 +51,13 @@ class Wallet : public QObject {
     Q_PROPERTY(QString lockedBalance READ lockedBalance NOTIFY balanceChanged)
     Q_PROPERTY(QString totalBalance READ totalBalance NOTIFY balanceChanged)      // all accounts
     Q_PROPERTY(QString stakedBalance READ stakedBalance NOTIFY stakesChanged)
+    // False until the figures have really been read. A restored wallet that has not scanned any of its history has an
+    // unknown balance, not 0. The pages show "—" while these are false.
+    Q_PROPERTY(bool balanceKnown READ balanceKnown NOTIFY balanceChanged)
+    Q_PROPERTY(bool stakesLoaded READ stakesLoaded NOTIFY stakesChanged)
+    Q_PROPERTY(bool bnsLoaded READ bnsLoaded NOTIFY bnsChanged)
+    Q_PROPERTY(bool bnsFailed READ bnsFailed NOTIFY bnsChanged)      // the last read failed (it is tried again)
+    Q_PROPERTY(bool tokensLoaded READ tokensLoaded NOTIFY tokensChanged)
 
     // sync / daemon
     Q_PROPERTY(QString daemonAddress READ daemonAddress NOTIFY connectionChanged)
@@ -59,7 +66,11 @@ class Wallet : public QObject {
     Q_PROPERTY(double blockHeight READ blockHeight NOTIFY syncChanged)
     Q_PROPERTY(double daemonHeight READ daemonHeight NOTIFY syncChanged)
     Q_PROPERTY(double restoreHeight READ restoreHeight NOTIFY syncChanged)
-    Q_PROPERTY(double syncProgress READ syncProgress NOTIFY syncChanged)            // 0..1
+    Q_PROPERTY(double syncProgress READ syncProgress NOTIFY syncChanged)            // 0..1, -1 while unknown
+    Q_PROPERTY(bool restoreBeyondChain READ restoreBeyondChain NOTIFY syncChanged)  // the starting block doesn't exist: nothing is scanned
+    Q_PROPERTY(bool connecting READ connecting NOTIFY connectionChanged)            // asking the node for the first time
+    // The network's height now, carried on from the last answer (30 s blocks) while no node answers; 0 = never known.
+    Q_PROPERTY(double estimatedHeight READ estimatedHeight NOTIFY syncChanged)
     Q_PROPERTY(bool synchronized READ synchronized NOTIFY syncChanged)
     // Estimated seconds until synced, from the scan rate over the last minute; -1 while unknown.
     Q_PROPERTY(double syncSecondsLeft READ syncSecondsLeft NOTIFY syncChanged)
@@ -69,6 +80,7 @@ class Wallet : public QObject {
     Q_PROPERTY(TransactionHistoryModel *history READ history CONSTANT)
     Q_PROPERTY(QVariantList recentTransactions READ recentTransactions NOTIFY historyChanged)
     Q_PROPERTY(QVariantList subaddresses READ subaddresses NOTIFY subaddressesChanged)
+    Q_PROPERTY(bool subaddressesLoaded READ subaddressesLoaded NOTIFY subaddressesChanged)   // false: only the main address so far
     Q_PROPERTY(QVariantList addressBook READ addressBook NOTIFY addressBookChanged)
     Q_PROPERTY(QVariantList stakes READ stakes NOTIFY stakesChanged)
     Q_PROPERTY(QVariantList bnsRecords READ bnsRecords NOTIFY bnsChanged)
@@ -86,6 +98,9 @@ class Wallet : public QObject {
 public:
     static constexpr const char *kRestoreHeightAttr = "beldex-gui.restore-height";
     static constexpr const char *kRestorePendingAttr = "beldex-gui.restore-pending";
+    // The height the wallet had when a rescan was asked for; empty once synced. Still there or above on opening: the
+    // rescan had not begun.
+    static constexpr const char *kRescanOverAttr = "beldex-gui.rescan-over";
 
     Wallet(bdx::IEngine *engine, std::unique_ptr<bdx::IWallet> wallet, QObject *parent = nullptr);
     ~Wallet() override;
@@ -119,6 +134,14 @@ public:
     double daemonHeight() const { return double(m_daemonHeight); }
     double restoreHeight() const { return double(m_restoreHeight); }
     double syncProgress() const;
+    bool restoreBeyondChain() const { return m_daemonHeight > 0 && m_restoreHeight > m_daemonHeight + 10; }
+    bool connecting() const { return m_connecting; }
+    double estimatedHeight() const;
+    bool balanceKnown() const { return m_accountsLoaded && (!m_historyUnread || m_totalBalance > 0); }
+    bool stakesLoaded() const { return m_stakesLoaded; }
+    bool bnsLoaded() const { return m_bnsLoaded; }
+    bool bnsFailed() const { return m_bnsFailed; }
+    bool tokensLoaded() const { return m_tokensLoaded; }
     double syncSecondsLeft() const { return m_syncSecondsLeft; }
     bool synchronized() const { return m_synced; }
     int hardFork() const { return m_hardFork; }
@@ -126,6 +149,7 @@ public:
     TransactionHistoryModel *history() const { return m_history; }
     QVariantList recentTransactions() const;
     QVariantList subaddresses() const { return m_subaddresses; }
+    bool subaddressesLoaded() const { return m_subsLoaded; }
     QVariantList addressBook() const { return m_addressBook; }
     QVariantList stakes() const { return m_stakes; }
     QVariantList bnsRecords() const { return m_bns; }
@@ -211,6 +235,7 @@ public:
 
     // called (queued) from WalletListenerProxy
     void onListenerUpdated(bool historyMayChange, quint64 scanHeight = 0);
+    void noteReceived(const QString &txid) { m_receivedIds.insert(txid); }   // announced once the history has it
 
 signals:
     void secretsReady(const QVariantMap &secrets);  // {} if the password was wrong
@@ -233,7 +258,7 @@ signals:
     void ownedTokensChanged();
     void busyChanged();
 
-    void moneyReceived(const QString &txid, const QString &amount);
+    void moneyReceived(const QString &txid, const QString &amount, const QString &unit);  // amount empty: not known
     void moneySpent(const QString &txid, const QString &amount);
     void synchronizedChanged(bool synchronized);
 
@@ -252,7 +277,8 @@ private:
     void endBusy();
 
     enum class Reload { Balances, History, Subaddresses, AddressBook, Stakes, Bns };
-    template <typename R> void runReload(Reload r, std::function<R(bdx::IWallet &)> work, std::function<void(R)> apply);
+    template <typename R> void runReload(Reload r, std::function<R(bdx::IWallet &)> work, std::function<void(R)> apply,
+                                         std::function<void()> failed = {});
     bool beginReload(Reload r);
     void endReload(Reload r);
     void flushDeferredReloads();
@@ -262,7 +288,10 @@ private:
     void applyHistory(std::vector<bdx::TxRecord> txs);
     void applySubaddresses(const std::vector<bdx::SubaddressRecord> &subs);
     void applyAddressBook(const std::vector<bdx::AddressBookRecord> &rows);
-    void act(std::function<void(bdx::IWallet &)> change, int refreshMask);
+    void act(std::function<void(bdx::IWallet &)> change, int refreshMask, const QString &doneText = {});
+    void announceReceived();
+    void startRescan(std::optional<quint64> height);
+    void loadAccountLists();
     void pollStatus();
     void reloadBalances();
     QString explainTxError(const QString &raw) const;
@@ -309,6 +338,23 @@ private:
     QVariantList m_tokens, m_ownedTokens;
     QSet<QString> m_metaRequested;   // token ids already asked of the node for their ticker/decimals
     quint64 m_balance = 0, m_unlocked = 0, m_totalBalance = 0, m_staked = 0;
+    std::vector<bdx::AccountRecord> m_accountRecords;
+    bool m_accountsLoaded = false, m_stakesLoaded = false, m_bnsLoaded = false, m_tokensLoaded = false;
+    bool m_historyUnread = false;    // restored or rescanning, and not yet synced since
+    bool m_historySeen = false;      // the first history has been read: anything new after it is news
+    QSet<QString> m_knownTxs, m_receivedIds;
+    qsizetype m_minedNodeTxs = 0;    // stake and BNS transactions in a block: more of them means new records
+    bool m_connecting = false;
+    QElapsedTimer m_bnsRetry;
+    bool m_bnsFailed = false, m_subsLoaded = false;
+    int m_nodeMisses = 0;
+    quint64 m_epoch = 0, m_connectEpoch = 0;   // a new node or a rescan: answers to older questions are dropped
+    bool m_rescanQueued = false;     // heights still arriving are the old scan's
+    quint64 m_staleHeight = 0;       // rescan asked for, core still reports this height
+    QElapsedTimer m_staleClock;
+    quint64 m_syncedHeight = 0;      // wallet height when it was last confirmed up to date
+    quint64 m_lastNetHeight = 0;
+    QElapsedTimer m_lastNetClock;
     bdx::ConnStatus m_conn = bdx::ConnStatus::Disconnected;
     quint64 m_height = 0, m_daemonHeight = 0, m_restoreHeight = 0, m_syncStartHeight = 0;
     bool m_synced = false;

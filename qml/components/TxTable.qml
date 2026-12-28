@@ -83,7 +83,7 @@ ColumnLayout {
                 Item {
                     Layout.preferredWidth: 120
                     implicitHeight: 20
-                    KindBadge { kind: rowItem.tx.kind; pending: rowItem.tx.pending; anchors.verticalCenter: parent.verticalCenter }
+                    KindBadge { kind: rowItem.tx.kind; pending: rowItem.tx.pending; failed: rowItem.tx.failed; anchors.verticalCenter: parent.verticalCenter }
                 }
                 Mono {
                     visible: root.showHash
@@ -94,11 +94,11 @@ ColumnLayout {
                 }
                 Item { visible: !root.showHash; Layout.fillWidth: true }
                 Mono {
-                    readonly property bool zero: rowItem.tx.amount === "0.00" || rowItem.tx.amount === "0"
+                    readonly property bool zero: /^[0.]*$/.test(rowItem.tx.amount)
                     readonly property string unitText: root.showUnits && rowItem.tx.unit ? " " + rowItem.tx.unit : ""
                     readonly property string sign: rowItem.tx.kind === "token-register" || rowItem.tx.kind === "token-mint" ? "+"
                                                  : rowItem.tx.incoming ? "+" : "−"
-                    text: zero ? "—" : sign + rowItem.tx.amount + unitText
+                    text: zero ? "—" : sign + App.money(rowItem.tx.amount) + unitText
                     elide: Text.ElideLeft
                     color: zero ? Theme.textFaint : rowItem.tx.incoming ? Theme.green : Theme.text
                     font.bold: true
@@ -107,7 +107,7 @@ ColumnLayout {
                 }
                 Mono {
                     visible: root.showHeight
-                    text: rowItem.tx.pending ? "mempool" : Number(rowItem.tx.height).toFixed(0)
+                    text: rowItem.tx.failed ? "—" : rowItem.tx.pending ? "mempool" : Number(rowItem.tx.height).toFixed(0)
                     color: rowItem.tx.pending ? Theme.amber : Theme.textDim
                     Layout.preferredWidth: 110
                 }

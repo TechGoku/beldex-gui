@@ -22,13 +22,15 @@ BdxPage {
         return reg.search(search, ownerKey, 100)
     }
     property string sweepWhat: "bdx"
+    readonly property bool registryRead: reg !== null && reg.updated.length > 0
+    readonly property bool heldKnown: w !== null && (w.tokens.length > 0 || (w.synchronized && w.tokensLoaded))
 
     title: "Privacy tokens"
     subtitle: "Testnet · create, hold and send privacy tokens. Amounts are private like BDX; network fees are paid in BDX."
 
     headerRight: [
         BdxButton {
-            text: page.reg && page.reg.loading ? "Reading registry " + page.reg.loaded + " / " + page.reg.total : "Refresh tokens"
+            text: page.reg && page.reg.loading ? "Reading registry" + (page.reg.total > 0 ? " " + page.reg.loaded + " / " + page.reg.total : "…") : "Refresh tokens"
             enabled: page.reg && !page.reg.loading && page.w.connected
             onClicked: page.w.refreshTokens()
         }
@@ -53,16 +55,16 @@ BdxPage {
     StatGrid {
         Layout.fillWidth: true
         columns: 4
-        StatTile { label: "Tokens held"; value: String(page.w.tokens.length); sub: "account #" + page.w.accountIndex }
-        StatTile { label: "Created by you"; value: String(page.w.ownedTokens.length); sub: "you can mint and update these" }
+        StatTile { label: "Tokens held"; loading: !page.heldKnown; value: String(page.w.tokens.length); sub: "account #" + page.w.accountIndex }
+        StatTile { label: "Created by you"; loading: !page.registryRead && page.w.ownedTokens.length === 0; value: String(page.w.ownedTokens.length); sub: "you can mint and update these" }
         StatTile {
             label: "Registered on testnet"
-            value: page.reg && page.reg.count > 0 ? String(page.reg.count) : "—"
-            sub: page.reg && page.reg.loading ? "reading " + page.reg.loaded + " / " + page.reg.total
+            value: page.registryRead ? String(page.reg.count) : "—"
+            sub: page.reg && page.reg.loading ? (page.reg.total > 0 ? "reading " + page.reg.loaded + " / " + page.reg.total : "reading…")
                  : page.reg && page.reg.error.length > 0 ? page.reg.error
                  : page.reg && page.reg.updated.length > 0 ? "as of " + page.reg.updated : "not read yet"
         }
-        StatTile { label: "BDX for fees"; value: App.money(page.w.unlockedBalance); unit: "BDX"; sub: "unlocked" }
+        StatTile { label: "BDX for fees"; loading: !page.w.balanceKnown; value: App.money(page.w.unlockedBalance); unit: loading ? "" : "BDX"; sub: "unlocked" }
     }
 
     GridLayout {
@@ -117,7 +119,7 @@ BdxPage {
                 }
                 Mono {
                     visible: page.w.tokens.length === 0
-                    text: page.w.synchronized ? "No tokens in this account. Tokens sent to your address show up here."
+                    text: page.w.synchronized && page.w.tokensLoaded ? "No tokens in this account. Tokens sent to your address show up here."
                                               : "Token balances appear once the wallet has synced."
                     color: Theme.textFaint
                     font.italic: true
@@ -128,7 +130,7 @@ BdxPage {
             // --- tokens this wallet owns ------------------------------------------------------
             Panel {
                 title: "Your tokens"
-                note: page.reg && page.reg.count === 0 && !page.reg.loading ? "registry not read yet" : "registered by this wallet"
+                note: !page.registryRead && !(page.reg && page.reg.loading) ? "registry not read yet" : "registered by this wallet"
                 contentPadding: 0
                 spacing: 0
                 Layout.fillWidth: true
@@ -160,7 +162,7 @@ BdxPage {
                                 BdxButton { compact: true; text: "Burn"; onClicked: actionDialog.show("burn", own.modelData.tokenId) }
                             }
                             KeyValue { key: "Supply"; keyWidth: 110; value: own.modelData.supply + " of " + own.modelData.maxSupply + " " + own.modelData.ticker }
-                            KeyValue { key: "You hold"; keyWidth: 110; value: own.modelData.held + " " + own.modelData.ticker }
+                            KeyValue { key: "You hold"; keyWidth: 110; value: (own.modelData.held === "—" ? "—" : App.money(own.modelData.held)) + " " + own.modelData.ticker }
                             KeyValue { key: "Decimals"; keyWidth: 110; value: String(own.modelData.decimals) }
                             KeyValue { key: "Metadata"; keyWidth: 110; value: own.modelData.metaInfo; visible: own.modelData.metaInfo.length > 0 }
                             CopyField { label: "Token ID"; value: own.modelData.tokenId }
@@ -170,6 +172,7 @@ BdxPage {
                 Mono {
                     visible: page.w.ownedTokens.length === 0
                     text: page.reg && page.reg.loading ? "Reading the token registry…"
+                        : !page.registryRead ? "Known once the token registry has been read."
                         : "You haven't registered a token. Create one on the right."
                     color: Theme.textFaint
                     font.italic: true
@@ -282,7 +285,7 @@ BdxPage {
                     text: "Review sweep"
                     variant: "primary"
                     Layout.fillWidth: true
-                    enabled: page.w.synchronized && page.w.connected && !page.w.busy && sweepTo.error.length === 0
+                    enabled: page.w.synchronized && page.w.connected && App.nodeReady && !page.w.busy && sweepTo.error.length === 0
                     onClicked: page.w.sweep(page.sweepWhat, sweepTo.text.trim(), false)
                 }
             }
@@ -292,7 +295,7 @@ BdxPage {
     // --- tokens_by_owner and the whole registry ---------------------------------------------------
     Panel {
         title: "Token registry"
-        note: page.results.length >= 100 ? "first 100 matches" : page.results.length + " match" + (page.results.length === 1 ? "" : "es")
+        note: !page.registryRead && page.results.length === 0 ? "—" : page.results.length >= 100 ? "first 100 matches" : page.results.length + " match" + (page.results.length === 1 ? "" : "es")
         Layout.fillWidth: true
         contentPadding: 0
         spacing: 0
@@ -343,8 +346,8 @@ BdxPage {
         }
         Mono {
             visible: page.results.length === 0
-            text: page.reg && page.reg.loading ? "Reading the token registry from the node (" + page.reg.loaded + " / " + page.reg.total + ")…"
-                : page.reg && page.reg.count === 0 ? "The registry hasn't been read yet. It loads after the wallet syncs, or press Refresh tokens."
+            text: page.reg && page.reg.loading ? "Reading the token registry from the node" + (page.reg.total > 0 ? " (" + page.reg.loaded + " / " + page.reg.total + ")" : "") + "…"
+                : !page.registryRead ? "The registry hasn't been read yet. It loads after the wallet syncs, or press Refresh tokens."
                 : "No token matches."
             color: Theme.textFaint
             font.italic: true

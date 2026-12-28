@@ -42,7 +42,7 @@ ColumnLayout {
             Row {
                 spacing: 8
                 Mono { text: "Balance:"; color: Theme.textDim; font.pixelSize: 11 }
-                Mono { text: App.money(shell.wallet.balance) + " BDX"; color: Theme.green; font.bold: true; font.pixelSize: 11 }
+                Mono { text: shell.wallet.balanceKnown ? App.money(shell.wallet.balance) + " BDX" : "—"; color: shell.wallet.synchronized ? Theme.green : Theme.textDim; font.bold: true; font.pixelSize: 11 }
             }
             Row {
                 spacing: 8
@@ -57,9 +57,10 @@ ColumnLayout {
                 Rectangle {
                     implicitWidth: 7; implicitHeight: 7; radius: 3.5
                     color: App.usingLocalNode && !DaemonManager.synchronized ? Theme.amber
-                         : !shell.wallet.connected ? Theme.red : shell.wallet.synchronized ? Theme.green : Theme.amber
+                         : shell.wallet.connected ? (shell.wallet.synchronized ? Theme.green : Theme.amber) : App.connecting ? Theme.amber : Theme.red
                 }
                 Mono {
+                    objectName: "statusText"
                     color: Theme.textDim
                     font.pixelSize: 11
                     elide: Text.ElideRight
@@ -70,11 +71,19 @@ ColumnLayout {
                         : !shell.wallet.connected && (App.nodeModeFor(shell.wallet.netType) === "local" || App.nodeModeFor(shell.wallet.netType) === "hybrid") && DaemonManager.lastError.length > 0
                           ? "Local node: " + DaemonManager.lastError
                         : !shell.wallet.connected ? (shell.wallet.busy ? shell.wallet.busyText
-                                                   : "Disconnected" + (App.nodeFor(shell.wallet.netType).length ? " · " + App.nodeFor(shell.wallet.netType) : ""))
+                                                   : "Disconnected" + (App.usingLocalNode ? " · local node" : shell.wallet.daemonAddress.length ? " · " + shell.wallet.daemonAddress : ""))
                         : shell.wallet.synchronized ? "Synced · " + (App.usingLocalNode ? "local node" : shell.wallet.daemonAddress)
                           + (App.nodeModeFor(shell.wallet.netType) === "hybrid" && !App.usingLocalNode && DaemonManager.running
-                             ? " · local node " + (DaemonManager.syncProgress * 100).toFixed(0) + "%" : "")
-                        : "Syncing " + (shell.wallet.syncProgress * 100).toFixed(1) + "% · " + App.fmtHeight(shell.wallet.blockHeight) + " / " + App.fmtHeight(shell.wallet.daemonHeight)
+                             ? " · local node " + (DaemonManager.synchronized ? "100" : App.percent(DaemonManager.targetHeight > 0 ? DaemonManager.syncProgress : -1, 0)) + "%" : "")
+                        : shell.wallet.restoreBeyondChain ? "Start block " + App.fmtHeight(shell.wallet.restoreHeight) + " doesn't exist yet · rescan from an earlier one in Settings"
+                        : shell.wallet.syncProgress < 0
+                          ? (shell.wallet.daemonHeight > 0 && shell.wallet.blockHeight > shell.wallet.daemonHeight + 10
+                             ? "The node is behind this wallet · " + App.fmtHeight(shell.wallet.daemonHeight)
+                             : "Checking for new blocks" + (shell.wallet.blockHeight > 1 ? " · " + App.fmtHeight(shell.wallet.blockHeight) : "") + "…")
+                        // Up to its starting block the wallet only downloads the block list; the scan comes after that.
+                        : shell.wallet.blockHeight < shell.wallet.restoreHeight
+                          ? "Reading the block list" + (shell.wallet.blockHeight > 1 ? " · " + App.fmtHeight(shell.wallet.blockHeight) + " / " + App.fmtHeight(shell.wallet.restoreHeight) : "…")
+                        : "Syncing " + App.percent(shell.wallet.syncProgress, 1) + "%" + (shell.wallet.blockHeight > 1 ? " · " + App.fmtHeight(shell.wallet.blockHeight) + " / " + App.fmtHeight(shell.wallet.daemonHeight) : "")
                           + (shell.wallet.syncSecondsLeft >= 0 ? " · " + App.fmtTimeLeft(shell.wallet.syncSecondsLeft) : "")
                 }
             }
@@ -515,7 +524,7 @@ ColumnLayout {
         visible: shell.wallet.connected && !shell.wallet.synchronized
         Rectangle {
             height: parent.height
-            width: parent.width * shell.wallet.syncProgress
+            width: parent.width * Math.max(0, shell.wallet.syncProgress)
             color: Theme.green
             Behavior on width { NumberAnimation { duration: 400 } }
         }

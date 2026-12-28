@@ -1,0 +1,10 @@
+--- a/src/wallet/api/wallet.cpp
++++ b/src/wallet/api/wallet.cpp
+@@ -3971,5 +3971,7 @@
+             } else {
+                LOG_PRINT_L3(__FUNCTION__ << ": skipping refresh - daemon is not synced");
++               if (rescan)
++                   m_refreshShouldRescan = true;  // not done yet: try again at the next refresh
+             }
+         } catch (const std::exception &e) {
+             // A scan stopped on purpose (pause, close) ends with its cancelled request failing; not an error.

@@ -1013,7 +1013,7 @@ public:
         const QJsonObject doc = MockWallet::readDoc(p);
         return pwHash(pw, doc.value("salt").toString()) == doc.value("pw").toString().toLatin1();
     }
-    quint64 estimateHeightForDate(NetType net, const QDate &d) const override { return estimateHeightFromDate(net, d); }
+    qint64 estimateHeightForDate(NetType net, const QDate &d) const override { return estimateHeightFromDate(net, d); }
 
     QString displayAmount(quint64 a) const override
     {

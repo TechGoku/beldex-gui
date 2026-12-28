@@ -44,7 +44,7 @@ BdxPage {
 
         Panel {
             title: "Your names"
-            note: page.w.bnsRecords.length + " record" + (page.w.bnsRecords.length === 1 ? "" : "s")
+            note: !page.w.bnsLoaded ? "—" : page.w.bnsRecords.length + " record" + (page.w.bnsRecords.length === 1 ? "" : "s")
             contentPadding: 0
             spacing: 0
             Layout.fillWidth: true
@@ -82,7 +82,8 @@ BdxPage {
                             BdxButton { compact: true; text: "Renew 1y"; variant: "accent"; enabled: rec.modelData.name.length > 0 && !page.w.busy; onClicked: page.w.renewBns(rec.modelData.name, "1y") }
                         }
                         Mono {
-                            text: "Expires ≈ " + App.heightToDate(rec.modelData.expirationHeight) + "  ·  block " + App.fmtHeight(rec.modelData.expirationHeight)
+                            readonly property string day: App.heightToDate(rec.modelData.expirationHeight)
+                            text: (day ? "Expires ≈ " + day + "  ·  block " : "Expires at block ") + App.fmtHeight(rec.modelData.expirationHeight)
                             color: Theme.textDim
                             font.pixelSize: 11
                             wrapMode: Text.WordWrap
@@ -97,7 +98,8 @@ BdxPage {
             }
             Mono {
                 visible: page.w.bnsRecords.length === 0
-                text: "You don't own any BNS names yet."
+                text: !page.w.bnsLoaded ? (page.w.bnsFailed ? "The node did not return your names. Trying again…" : page.w.synchronized ? "Reading your names…" : "Names appear after the wallet has synced.")
+                    : "You don't own any BNS names yet. A new name appears here once its purchase is in a block."
                 color: Theme.textFaint
                 font.italic: true
                 Layout.margins: Theme.pad

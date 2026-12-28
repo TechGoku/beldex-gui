@@ -9,10 +9,10 @@ BdxPage {
     readonly property var h: w ? w.history : null
 
     title: "Transaction history"
-    subtitle: h ? h.count + " of " + h.totalCount + " transactions" : ""
+    subtitle: !h ? "" : h.totalCount === 0 && !w.synchronized ? "Not read yet" : h.count + " of " + h.totalCount + " transactions" + (w.synchronized ? "" : " · still syncing")
 
     headerRight: [
-        BdxButton { text: "Export CSV"; onClicked: csvDialog.open() }
+        BdxButton { text: "Export CSV"; enabled: page.h && page.h.totalCount > 0; onClicked: csvDialog.open() }
     ]
 
     // Filters and search on one line when they fit, the search under the filters when not.
@@ -52,7 +52,7 @@ BdxPage {
             listHeight: Math.max(440, page.height - 340)
             model: page.h
             showUnits: page.w && page.w.tokensEnabled
-            emptyText: page.h && page.h.totalCount > 0 ? "Nothing matches this filter" : "No transactions yet"
+            emptyText: page.h && page.h.totalCount > 0 ? "Nothing matches this filter" : page.w && page.w.synchronized ? "No transactions yet" : "Transactions appear as the wallet syncs"
             onActivated: tx => App.showTx(tx)
         }
     }
@@ -66,7 +66,7 @@ BdxPage {
         currentFile: "file:///" + (page.w ? page.w.name : "wallet") + "-history.csv"
         onAccepted: {
             const ok = WalletManager.saveTextFile(selectedFile, page.h.exportCsv())
-            App.toast(ok ? "History exported" : "Could not write file", ok ? "ok" : "error")
+            App.toast(ok ? (page.w.synchronized ? "History exported" : "Exported what is known so far: the wallet is still syncing") : "Could not write file", ok ? "ok" : "error")
         }
     }
 }

@@ -1,0 +1,19 @@
+--- a/src/wallet/wallet2.cpp
++++ b/src/wallet/wallet2.cpp
+@@ -1754,6 +1754,7 @@
+   m_http_client.set_proxy(std::move(proxy));
+ 
+   m_trusted_daemon = trusted_daemon;
++  m_rpc_version = 0;  // ask the new node for its version
+ 
+   // Copy everything to the long poll client as well:
+   m_long_poll_client.copy_params_from(m_http_client);
+@@ -16218,6 +16219,8 @@
+ nlohmann::json wallet2::get_staked_master_nodes()
+ {
+   auto [success, contributed_nodes] = m_node_rpc_proxy.get_contributed_master_nodes(get_address_as_str());
++  // No answer is not the same as no stakes.
++  THROW_WALLET_EXCEPTION_IF(!success, error::no_connection_to_daemon, "get_master_nodes");
+   return std::move(contributed_nodes);
+ }
+ 

@@ -54,7 +54,7 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     void setTransactions(std::vector<bdx::TxRecord> txs);
-    void setTokenMeta(QHash<QString, TokenMeta> meta);
+    bool setTokenMeta(QHash<QString, TokenMeta> meta);   // true if anything changed
     QStringList tokenIds() const;   // tokens that appear in the history
     bool hasTokens() const { return m_hasTokens; }
     const std::vector<bdx::TxRecord> &all() const { return m_all; }
@@ -71,6 +71,7 @@ public:
     static QString kindName(const bdx::TxRecord &t);
     QVariantMap toMap(const bdx::TxRecord &t) const;
     QString unit(const bdx::TxRecord &t) const;
+    bool amountKnown(const bdx::TxRecord &t) const;   // false: a token whose decimals are not known yet
     QString amountText(const bdx::TxRecord &t, int maxDecimals) const;
 
 signals:

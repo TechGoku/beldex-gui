@@ -6,6 +6,7 @@
 
 #include "EngineCommon.h"
 #include "WalletEngine.h"
+#include "libwalletqt/Amount.h"
 
 #include <wallet2_api.h>
 
@@ -19,6 +20,7 @@
 #include <algorithm>
 #include <atomic>
 #include <set>
+#include <stdexcept>
 
 namespace bdx {
 namespace {
@@ -213,8 +215,8 @@ public:
             TxRecord r;
             r.hash = q(t->hash());
             r.incoming = t->direction() == ::Wallet::TransactionInfo::Direction_In;
-            r.pending = t->isPending();
             r.failed = t->isFailed();
+            r.pending = t->isPending() && !r.failed;   // core flags a dropped transaction as both
             if (t->isStake()) r.kind = TxRecord::Kind::Stake;
             else if (t->isBns()) r.kind = TxRecord::Kind::Bns;
             else if (t->isMasterNodeReward()) r.kind = TxRecord::Kind::MasterNodeReward;
@@ -240,8 +242,22 @@ public:
                 r.tokenId = q(m_w->getCacheAttribute("beldex-gui.token-op." + t->hash()));
             for (auto i : t->subaddrIndex())
                 r.subaddrIndices << i;
-            for (const auto &tr : t->transfers())
+            quint64 sent = 0;
+            for (const auto &tr : t->transfers()) {
                 r.destinations << q(tr.address);
+                sent += tr.amount;
+            }
+            if (r.kind == TxRecord::Kind::Stake && r.amount == 0)
+                r.amount = sent;   // a mined stake pays this wallet, so core counts it as change; 0 if sent elsewhere
+            if (r.incoming && !r.failed && r.blockHeight == 0) {   // a flash payment that isn't in a block yet
+                r.pending = true;
+                r.confirmations = 0;
+            }
+            // A stake unlock moves no coins, so core never matches it with its block: once mined it only leaves the pool,
+            // which core calls failed. The Master nodes page shows how the unlock really stands.
+            if (r.failed && !r.incoming && r.kind == TxRecord::Kind::Transfer && r.tokenId.isEmpty() && r.amount == 0
+                && r.fee == 0 && r.destinations.isEmpty())
+                continue;
             out.push_back(std::move(r));
         }
         return out;
@@ -302,6 +318,7 @@ public:
     std::vector<StakeRecord> stakes() override
     {
         std::vector<StakeRecord> out;
+        requireNode();
         std::unique_ptr<std::vector<::Wallet::stakeInfo>> list{m_w->listCurrentStakes()};
         if (list)
             for (const auto &si : *list)
@@ -316,15 +333,20 @@ public:
     {
         return unlockResult(m_w->canRequestStakeUnlock(s(mnKey)), false);
     }
+    // Prepares the unlock; it is broadcast by commit(), after the user has confirmed it. Core's own
+    // requestStakeUnlock() broadcasts at once, before anyone could say no.
     StakeUnlockResult requestStakeUnlock(const QString &mnKey) override
     {
-        return unlockResult(m_w->requestStakeUnlock(s(mnKey)), true);
+        return unlockResult(m_w->canRequestStakeUnlock(s(mnKey)), true);
     }
 
     std::vector<BnsRecord> bnsRecords() override
     {
         std::vector<BnsRecord> out;
+        requireNode();   // (also clears the last call's error)
         std::unique_ptr<std::vector<::Wallet::bnsInfo>> list{m_w->MyBns()};
+        if (!m_w->good())   // an empty list then means "not read", not "no names"
+            throw std::runtime_error(m_w->status().second);
         // Core writes "(none)" for a field that isn't set (and for a name this wallet doesn't know).
         auto field = [](const std::string &v) { return v == "(none)" ? QString() : q(v); };
         if (list)
@@ -356,7 +378,8 @@ public:
     {
         std::vector<TokenBalance> out;
         for (const auto &t : m_w->tokenBalances(account))
-            out.push_back({q(t.tokenId), q(t.ticker), t.balance, t.unlockedBalance, int(t.decimalPoint)});
+            out.push_back({q(t.tokenId), q(t.ticker), t.balance, t.unlockedBalance,
+                           t.ticker.empty() ? -1 : int(t.decimalPoint)});   // no ticker: the node did not answer
         return out;
     }
     std::vector<TokenInfo> knownTokens() override { return {}; }
@@ -389,6 +412,12 @@ public:
     }
 
 private:
+    // Core answers "no stakes" and "no names" when it can't reach the node; that must not replace what is known.
+    void requireNode() const
+    {
+        if (m_w->connected() != BWallet::ConnectionStatus_Connected || m_w->daemonBlockChainHeight() == 0)
+            throw std::runtime_error("no connection to daemon");
+    }
     std::unique_ptr<IPendingTx> wrap(::Wallet::PendingTransaction *tx)
     {
         return std::make_unique<BeldexPendingTx>(tx);
@@ -477,7 +506,7 @@ public:
     {
         return m_mgr->verifyWalletPassword(s(keysFile), s(pw), false);
     }
-    quint64 estimateHeightForDate(NetType net, const QDate &d) const override { return estimateHeightFromDate(net, d); }
+    qint64 estimateHeightForDate(NetType net, const QDate &d) const override { return estimateHeightFromDate(net, d); }
 
     QString displayAmount(quint64 a) const override { return q(BWallet::displayAmount(a)); }
     std::optional<quint64> amountFromString(const QString &a) const override
@@ -485,10 +514,8 @@ public:
         const QString t = a.trimmed();
         if (t.isEmpty())
             return std::nullopt;
-        const auto v = BWallet::amountFromString(s(t));
-        if (v == 0 && t.toDouble() != 0.0)
-            return std::nullopt;
-        return v;
+        // Not core's parser: it returns the part it understood of "1.5abc" or "1.1234567891".
+        return t.contains(QLatin1Char(',')) ? std::nullopt : parseUnits(t, kDecimals);
     }
     bool addressValid(const QString &a, NetType net) const override { return BWallet::addressValid(s(a), toNet(net)); }
     bool masterNodeKeyValid(const QString &k) const override { return BWallet::masterNodePubkeyValid(s(k)); }
