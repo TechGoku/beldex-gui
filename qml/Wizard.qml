@@ -15,16 +15,20 @@ Item {
     property var wallets: listWallets()
     property string openPath: ""
     property var verifyIdx: []
+    // Recovery of a wallet whose password is lost ({path, dir, name, address, inPlace}), or null. In place, the
+    // restore takes the old wallet's name and folder, and the old files go to the trash once it opens.
+    property var recover: null
 
     readonly property var seedWords: WalletManager.newWalletSeed.split(" ").filter(s => s.length > 0)
 
-    // The wallets folder, plus the last wallet used when it lives somewhere else (opened with Browse…).
+    opacity: 0   // fades in (set to 1 in Component.onCompleted below)
+    Behavior on opacity { NumberAnimation { duration: Theme.durSlow; easing.type: Theme.easeOut } }
+
+    // Recent wallets (wherever they live) first, then the wallets folder's.
     function listWallets() {
-        const list = WalletManager.findWallets(App.walletDir)
         const last = App.settings.lastWalletPath
-        if (last.length > 0 && !list.some(w => w.path === last) && WalletManager.walletExists(last))
-            list.unshift({ name: last.split(/[\\/]/).pop(), path: last, modified: "last used" })
-        return list
+        return App.knownWallets().map(w => ({ name: w.name, path: w.path, net: w.net,
+                                              modified: w.path === last ? "last used" : w.modified }))
     }
     function refreshWallets() { wallets = listWallets() }
     function pickVerifyWords() {
@@ -38,13 +42,72 @@ Item {
     function finish() {
         WalletManager.clearNewWalletSeed()
         App.wizardHold = false
+        gc()   // the seed words were in this view's strings
     }
     function nameError(name) {
         if (name.length === 0) return ""
         if (!/^[A-Za-z0-9 _.-]+$/.test(name)) return "Use letters, numbers, space, dot, dash or underscore"
+        if (recover && recover.inPlace && name === recover.name) return ""
         if (WalletManager.walletExists(WalletManager.walletPath(App.walletDir, name))) return "A wallet with this name already exists"
         return ""
     }
+
+    function startRecovery(path, toStep) {
+        const t = WalletManager.recoveryTarget(path)
+        recover = { path: path, dir: t.dir, name: t.name, address: t.address, inPlace: t.inPlace }
+        // The wallet's own network, from its address, whatever the network chips say.
+        for (let n = 0; n < 3; ++n)
+            if (t.address.length > 0 && WalletManager.addressValid(t.address, n)) { net = n; break }
+        let name = t.name
+        if (!t.inPlace || !/^[A-Za-z0-9 _.-]+$/.test(name)) {
+            name = name.replace(/[^A-Za-z0-9 _.-]/g, "_")
+            const base = name
+            for (let i = 2; nameError(name) !== ""; ++i) name = base + "-" + i
+        }
+        rName.text = name
+        kName.text = name
+        kAddr.text = t.address
+        step = toStep
+    }
+    // Before a restore: in-place recovery moves the old files aside (WalletManager puts them back if it fails).
+    function restoreDir() {
+        if (recover && recover.inPlace) {
+            const e = WalletManager.setAsideWallet(recover.path)
+            if (e.length > 0) { App.toast(e, "error"); return "" }
+            return recover.dir
+        }
+        return App.walletDir
+    }
+
+    // The seed must not end up in a screenshot, a screen recording or a shared screen (Windows honours this).
+    function updateCaptureBlock() { Security.setScreenCaptureBlocked(step === "seed" || step === "verify" || step === "restoreSeed" || step === "restoreKeys") }
+    onStepChanged: {
+        updateCaptureBlock()
+        if (step === "home") recover = null
+        stepEnter.restart()
+        wizFlick.contentY = 0   // a new step starts at its top
+    }
+    // Each step fades in while settling upwards, like the pages of the wallet.
+    ParallelAnimation {
+        id: stepEnter
+        NumberAnimation { target: col; property: "opacity"; from: 0; to: 1; duration: Theme.durMed; easing.type: Theme.easeOut }
+        NumberAnimation { target: col; property: "y"; from: 66; to: 56; duration: Theme.durMed; easing.type: Theme.easeOut }
+    }
+    Component.onCompleted: {
+        opacity = 1
+        updateCaptureBlock()
+        if (App.recoverPath.length > 0) {   // "Forgot password?" on the lock screen
+            const p = App.recoverPath
+            App.recoverPath = ""
+            Qt.callLater(() => recoverDialog.openFor(p))
+        }
+        if (App.deletePath.length > 0) {
+            const d = App.deletePath
+            App.deletePath = ""
+            Qt.callLater(() => deleteDialog.openFor(d))
+        }
+    }
+    Component.onDestruction: Security.setScreenCaptureBlocked(false)
 
     Connections {
         target: WalletManager
@@ -53,11 +116,13 @@ Item {
     }
 
     Flickable {
+        id: wizFlick
         anchors.fill: parent
         contentHeight: col.implicitHeight + 120
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: ScrollBar {}
+        ScrollBar.vertical: BdxScrollBar {}
+        SmoothScroll { flickable: wizFlick }
 
         ColumnLayout {
             id: col
@@ -91,7 +156,7 @@ Item {
                           restoreKeys: "Restore from keys" })[wiz.step] || ""
                 subtitle: wiz.step === "home"
                           ? "Private, untraceable BDX. Wallets are stored in " + WalletManager.prettyPath(App.walletDir)
-                          : App.netNames[wiz.net] + " · " + WalletManager.prettyPath(App.walletDir)
+                          : (WalletManager.walletOpen ? WalletManager.wallet.netName : App.netNames[wiz.net]) + " · " + WalletManager.prettyPath(App.walletDir)
             }
 
             // ---------------------------------------------------------------- home
@@ -114,8 +179,15 @@ Item {
                             Layout.fillWidth: true
                             Layout.preferredWidth: 100
                             implicitHeight: 150
-                            color: optMouse.containsMouse ? "#111" : Theme.panel
-                            Rectangle { width: parent.width; height: 2; color: Theme.green; visible: optMouse.containsMouse }
+                            color: optMouse.containsMouse ? Theme.rowHover : Theme.panel   // (was a fixed near-black, wrong in light)
+                            Behavior on color { ColorAnimation { duration: Theme.durFast } }
+                            Rectangle {
+                                width: parent.width
+                                height: 2
+                                color: Theme.green
+                                opacity: optMouse.containsMouse ? 1 : 0
+                                Behavior on opacity { NumberAnimation { duration: Theme.durMed; easing.type: Theme.easeOut } }
+                            }
                             ColumnLayout {
                                 anchors.fill: parent
                                 anchors.margins: 20
@@ -124,6 +196,7 @@ Item {
                                 Text {
                                     text: modelData.title
                                     color: optMouse.containsMouse ? Theme.green : Theme.text
+                                    Behavior on color { ColorAnimation { duration: Theme.durMed } }
                                     font.family: Theme.display
                                     font.pixelSize: 16
                                     font.letterSpacing: 1.2
@@ -163,6 +236,7 @@ Item {
                             Layout.fillWidth: true
                             implicitHeight: 52
                             color: rowMouse.containsMouse ? Theme.rowHover : "transparent"
+                            Behavior on color { ColorAnimation { duration: Theme.durFast } }
                             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
                             MouseArea {
                                 id: rowMouse
@@ -179,6 +253,7 @@ Item {
                                 Mono { text: wrow.modelData.name; color: Theme.green; font.bold: true; Layout.preferredWidth: 220; elide: Text.ElideRight }
                                 Mono { text: WalletManager.prettyPath(wrow.modelData.path); color: Theme.textFaint; elide: Text.ElideMiddle; Layout.fillWidth: true; font.pixelSize: 11 }
                                 Mono { text: wrow.modelData.modified; color: Theme.textDim; font.pixelSize: 11 }
+                                BdxButton { compact: true; text: "Delete"; variant: "danger"; onClicked: deleteDialog.openFor(wrow.modelData.path) }
                                 BdxButton { compact: true; text: "Open"; variant: "accent"; onClicked: { wiz.openPath = wrow.modelData.path; openDialog.open() } }
                             }
                         }
@@ -201,24 +276,27 @@ Item {
                 Layout.maximumWidth: 620
 
                 BdxTextField { id: cName; label: "Wallet name"; placeholderText: "my-beldex-wallet"; error: wiz.nameError(text) }
-                BdxTextField {
-                    id: cPw
-                    label: "Password"
-                    echoMode: TextInput.Password
-                    help: text.length === 0 ? "Encrypts the wallet file on this computer. It cannot be recovered — but your seed can restore the wallet."
-                        : text.length < 8 ? "Weak — use at least 8 characters" : text.length < 14 ? "OK" : "Strong"
+                NewPasswordFields { id: cPass; onAccepted: if (createBtn.enabled) createBtn.clicked() }
+                Mono {
+                    text: "The password encrypts this wallet on this computer and is asked for when you open it or unlock "
+                        + "the app. Nobody can recover it for you, but your 25-word seed can always restore the wallet."
+                    color: Theme.textFaint
+                    font.pixelSize: 11
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
                 }
-                BdxTextField { id: cPw2; label: "Repeat password"; echoMode: TextInput.Password; error: text.length > 0 && text !== cPw.text ? "Passwords don't match" : "" }
                 RowLayout {
                     BdxButton { text: "Back"; onClicked: wiz.step = "home" }
                     Item { Layout.fillWidth: true }
                     BdxButton {
+                        id: createBtn
                         text: WalletManager.busy ? WalletManager.busyText : "Create wallet"
                         variant: "primary"
-                        enabled: cName.text.length > 0 && wiz.nameError(cName.text) === "" && cPw.text === cPw2.text && !WalletManager.busy
+                        enabled: cName.text.length > 0 && wiz.nameError(cName.text) === "" && cPass.valid && !WalletManager.busy
                         onClicked: {
                             App.wizardHold = true
-                            WalletManager.createWallet(App.walletDir, cName.text.trim(), cPw.text, wiz.net)
+                            WalletManager.createWallet(App.walletDir, cName.text.trim(), cPass.password, wiz.net)
+                            cPass.clear()
                         }
                     }
                 }
@@ -301,6 +379,15 @@ Item {
                 title: "Seed & restore height"
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
+                Mono {
+                    visible: wiz.recover !== null
+                    text: !wiz.recover ? "" : wiz.recover.inPlace
+                          ? "Recovering \"" + wiz.recover.name + "\" with a new password. Its old file is set aside, and moved to the trash once the restored wallet opens with the same address."
+                          : "Recovering " + WalletManager.prettyPath(wiz.recover.path) + " into the wallets folder with a new password. The old file stays where it is; delete it from the wallet list when you are done."
+                    color: Theme.amber
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
 
                 BdxTextArea {
                     id: rSeed
@@ -334,21 +421,25 @@ Item {
                         }
                     }
                 }
-                BdxTextField { id: rName; label: "Wallet name"; error: wiz.nameError(text) }
-                RowLayout {
-                    spacing: 12
-                    BdxTextField { id: rPw; label: "New password"; echoMode: TextInput.Password; Layout.fillWidth: true }
-                    BdxTextField { id: rPw2; label: "Repeat"; echoMode: TextInput.Password; Layout.fillWidth: true; error: text.length > 0 && text !== rPw.text ? "Passwords don't match" : "" }
-                }
+                BdxTextField { id: rName; label: "Wallet name"; error: wiz.nameError(text); readOnly: wiz.recover !== null && wiz.recover.inPlace }
+                NewPasswordFields { id: rPass; label: "New password"; sideBySide: true }
                 RowLayout {
                     BdxButton { text: "Back"; onClicked: wiz.step = "home" }
                     Item { Layout.fillWidth: true }
                     BdxButton {
                         text: WalletManager.busy ? WalletManager.busyText : "Restore wallet"
                         variant: "primary"
-                        enabled: rSeed.words === 25 && rName.text.length > 0 && wiz.nameError(rName.text) === "" && rPw.text === rPw2.text && !WalletManager.busy
-                        onClicked: WalletManager.restoreFromSeed(App.walletDir, rName.text.trim(), rPw.text, rSeed.text.trim().toLowerCase(),
-                                                                 wiz.net, Number(rHeight.text || 0), rOffset.text)
+                        enabled: rSeed.words === 25 && rName.text.length > 0 && wiz.nameError(rName.text) === "" && rPass.valid && !WalletManager.busy
+                        onClicked: {
+                            const dir = wiz.restoreDir()
+                            if (dir.length === 0) return
+                            WalletManager.restoreFromSeed(dir, rName.text.trim(), rPass.password, rSeed.text.trim().toLowerCase(),
+                                                          wiz.net, Number(rHeight.text || 0), rOffset.text)
+                            // The seed and offset have been handed over: don't leave them in the form.
+                            rSeed.text = ""
+                            rOffset.text = ""
+                            rPass.clear()
+                        }
                     }
                 }
             }
@@ -359,12 +450,23 @@ Item {
                 title: "Address & keys"
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
+                Mono {
+                    visible: wiz.recover !== null
+                    text: !wiz.recover ? "" : wiz.recover.inPlace
+                          ? "Recovering \"" + wiz.recover.name + "\" with a new password. Its old file is set aside, and moved to the trash once the restored wallet opens with the same address."
+                          : "Recovering " + WalletManager.prettyPath(wiz.recover.path) + " into the wallets folder with a new password. The old file stays where it is; delete it from the wallet list when you are done."
+                    color: Theme.amber
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
 
                 BdxTextField {
                     id: kAddr
                     label: "Primary address"
                     monoSmall: true
-                    error: text.length > 0 && !WalletManager.addressValid(text, wiz.net) ? "Not a valid " + App.netNames[wiz.net].toLowerCase() + " address" : ""
+                    error: text.length > 0 && !WalletManager.addressValid(text, wiz.net) ? "Not a valid " + App.netNames[wiz.net].toLowerCase() + " address"
+                           : wiz.recover && wiz.recover.inPlace && wiz.recover.address.length > 0 && text.trim() !== wiz.recover.address
+                             ? "This is not the address of \"" + wiz.recover.name + "\"" : ""
                 }
                 BdxTextField { id: kView; label: "Secret view key"; monoSmall: true; error: text.length > 0 && !/^[0-9a-fA-F]{64}$/.test(text) ? "64 hex characters" : "" }
                 BdxTextField {
@@ -395,12 +497,8 @@ Item {
                         }
                     }
                 }
-                BdxTextField { id: kName; label: "Wallet name"; error: wiz.nameError(text) }
-                RowLayout {
-                    spacing: 12
-                    BdxTextField { id: kPw; label: "New password"; echoMode: TextInput.Password; Layout.fillWidth: true }
-                    BdxTextField { id: kPw2; label: "Repeat"; echoMode: TextInput.Password; Layout.fillWidth: true; error: text.length > 0 && text !== kPw.text ? "Passwords don't match" : "" }
-                }
+                BdxTextField { id: kName; label: "Wallet name"; error: wiz.nameError(text); readOnly: wiz.recover !== null && wiz.recover.inPlace }
+                NewPasswordFields { id: kPass; label: "New password"; sideBySide: true }
                 RowLayout {
                     BdxButton { text: "Back"; onClicked: wiz.step = "home" }
                     Item { Layout.fillWidth: true }
@@ -409,9 +507,17 @@ Item {
                         variant: "primary"
                         enabled: WalletManager.addressValid(kAddr.text, wiz.net) && /^[0-9a-fA-F]{64}$/.test(kView.text)
                                  && (kSpend.text.length === 0 || /^[0-9a-fA-F]{64}$/.test(kSpend.text))
-                                 && kName.text.length > 0 && wiz.nameError(kName.text) === "" && kPw.text === kPw2.text && !WalletManager.busy
-                        onClicked: WalletManager.restoreFromKeys(App.walletDir, kName.text.trim(), kPw.text, wiz.net, Number(kHeight.text || 0),
-                                                                 kAddr.text, kView.text, kSpend.text)
+                                 && kName.text.length > 0 && wiz.nameError(kName.text) === "" && kPass.valid && !WalletManager.busy
+                                 && kAddr.error === ""
+                        onClicked: {
+                            const dir = wiz.restoreDir()
+                            if (dir.length === 0) return
+                            WalletManager.restoreFromKeys(dir, kName.text.trim(), kPass.password, wiz.net, Number(kHeight.text || 0),
+                                                          kAddr.text, kView.text, kSpend.text)
+                            kSpend.text = ""
+                            kView.text = ""
+                            kPass.clear()
+                        }
                     }
                 }
             }
@@ -421,9 +527,13 @@ Item {
     // ------------------------------------------------------------------- open dialog
     BdxDialog {
         id: openDialog
+        objectName: "openDialog"
         title: "Open wallet"
         dialogWidth: 480
-        onOpened: { openPw.text = ""; openPw.field.forceActiveFocus() }
+        property int quickRev: 0   // re-evaluates quickUnlockEnabled() after it changes
+        readonly property bool quick: Security.biometricAvailable && quickRev >= 0 && Security.quickUnlockEnabled(wiz.openPath)
+        onOpened: { openPw.text = ""; openPw.error = ""; quickMsg.text = ""; openPw.field.forceActiveFocus() }
+        onClosed: { openPw.text = ""; Security.cancelBiometric() }
         Mono { text: WalletManager.prettyPath(wiz.openPath); color: Theme.green; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
         BdxTextField {
             id: openPw
@@ -431,7 +541,37 @@ Item {
             echoMode: TextInput.Password
             onAccepted: openBtn.clicked()
         }
+        RowLayout {
+            visible: openDialog.quick
+            spacing: 12
+            Layout.fillWidth: true
+            BdxButton {
+                text: Security.biometricBusy ? "Waiting…" : "Use " + Security.biometricName
+                variant: "accent"
+                enabled: !Security.biometricBusy && !WalletManager.busy
+                onClicked: { quickMsg.text = ""; Security.quickUnlock(wiz.openPath, "open", wiz.net) }
+            }
+            Mono {
+                id: quickMsg
+                text: ""
+                color: Theme.textDim
+                font.pixelSize: 11
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+        }
+        Connections {
+            target: Security
+            function onBiometricStateChanged() { if (Security.biometricBusy && Security.biometricPrompt.length) quickMsg.text = Security.biometricPrompt }
+            function onQuickUnlockFailed(message) { if (openDialog.opened) quickMsg.text = message }
+            function onQuickUnlockChanged() { openDialog.quickRev++ }
+        }
+        Connections {
+            target: WalletManager
+            function onBusyChanged() { if (WalletManager.busy && openDialog.opened) openDialog.close() }
+        }
         footer: [
+            BdxButton { text: "Forgot password?"; compact: true; onClicked: { openDialog.close(); recoverDialog.openFor(wiz.openPath) } },
             Item { Layout.fillWidth: true },
             BdxButton { text: "Cancel"; onClicked: openDialog.close() },
             BdxButton {
@@ -439,7 +579,96 @@ Item {
                 text: WalletManager.busy ? "Opening…" : "Open"
                 variant: "primary"
                 enabled: !WalletManager.busy
-                onClicked: { WalletManager.openWallet(wiz.openPath, openPw.text, wiz.net); openDialog.close() }
+                onClicked: { const p = openPw.text; openPw.text = ""; WalletManager.openWallet(wiz.openPath, p, wiz.net); openDialog.close() }
+            }
+        ]
+    }
+
+    // ------------------------------------------------------------------- forgot password
+    BdxDialog {
+        id: recoverDialog
+        objectName: "recoverDialog"
+        title: "Forgot password"
+        dialogWidth: 560
+        property string path: ""
+        function openFor(p) { path = p; open() }
+        Mono { text: WalletManager.prettyPath(recoverDialog.path); color: Theme.green; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
+        Mono {
+            text: "Nobody can recover a wallet password, not even Beldex. Your funds are safe if you have the wallet's 25-word "
+                  + "seed or its private keys: restore the wallet with them and choose a new password. Your balance and history "
+                  + "come back from the blockchain after a sync.\n\nIf you have neither, the funds in this wallet cannot be recovered. "
+                  + "You can still delete it from this computer."
+            color: Theme.textDim
+            wrapMode: Text.WordWrap
+            Layout.fillWidth: true
+        }
+        footer: [
+            BdxButton { text: "Delete wallet…"; variant: "danger"; compact: true; onClicked: { recoverDialog.close(); deleteDialog.openFor(recoverDialog.path) } },
+            Item { Layout.fillWidth: true },
+            BdxButton { text: "Cancel"; onClicked: recoverDialog.close() },
+            BdxButton { text: "From keys"; variant: "accent"; onClicked: { recoverDialog.close(); wiz.startRecovery(recoverDialog.path, "restoreKeys") } },
+            BdxButton { text: "From seed"; variant: "primary"; onClicked: { recoverDialog.close(); wiz.startRecovery(recoverDialog.path, "restoreSeed") } }
+        ]
+    }
+
+    // ------------------------------------------------------------------- delete
+    BdxDialog {
+        id: deleteDialog
+        objectName: "deleteDialog"
+        title: "Delete wallet"
+        dialogWidth: 520
+        property string path: ""
+        property string name: ""
+        property string error: ""
+        property bool trashFailed: false
+        function openFor(p) {
+            path = p
+            name = WalletManager.recoveryTarget(p).name
+            error = ""
+            trashFailed = false
+            confirmName.text = ""
+            open()
+        }
+        function run(permanent) {
+            const e = WalletManager.deleteWallet(path, permanent)
+            if (e.length > 0) { error = e; trashFailed = !permanent; return }
+            Security.disableQuickUnlock(path)
+            if (App.settings.lastWalletPath === path) App.settings.lastWalletPath = ""
+            App.toast(permanent ? "Deleted " + name : "Moved " + name + " to the trash", "ok")
+            close()
+            wiz.refreshWallets()
+        }
+        onOpened: confirmName.field.forceActiveFocus()
+        Mono { text: WalletManager.prettyPath(deleteDialog.path); color: Theme.green; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
+        Mono {
+            text: "This removes the wallet's files from this computer (to the trash, so you can still undo it there). "
+                  + "Funds stay on the blockchain: only the 25-word seed or the private keys can bring them back. "
+                  + "Make sure you have them before you delete a wallet that holds BDX."
+            color: Theme.textDim
+            wrapMode: Text.WordWrap
+            Layout.fillWidth: true
+        }
+        BdxTextField {
+            id: confirmName
+            label: "Type \"" + deleteDialog.name + "\" to confirm"
+            error: deleteDialog.error
+            onAccepted: if (text === deleteDialog.name && !WalletManager.closing) deleteDialog.run(false)
+        }
+        footer: [
+            Item { Layout.fillWidth: true },
+            BdxButton { text: "Cancel"; onClicked: deleteDialog.close() },
+            BdxButton {
+                visible: deleteDialog.trashFailed
+                text: "Delete permanently"
+                variant: "danger"
+                enabled: confirmName.text === deleteDialog.name && !WalletManager.closing
+                onClicked: deleteDialog.run(true)
+            },
+            BdxButton {
+                text: "Move to trash"
+                variant: "danger"
+                enabled: confirmName.text === deleteDialog.name && !WalletManager.closing
+                onClicked: deleteDialog.run(false)
             }
         ]
     }

@@ -13,9 +13,55 @@ ApplicationWindow {
     color: Theme.bg
     title: WalletManager.walletOpen ? "Beldex Wallet — " + WalletManager.wallet.name : "Beldex Wallet"
 
-    readonly property bool showWizard: !WalletManager.walletOpen || App.wizardHold
+    // Switching wallets shows "Opening …" between the two, never the start screen.
+    readonly property bool switching: WalletManager.switchingTo.length > 0 && !WalletManager.walletOpen
+    readonly property bool showWizard: (!WalletManager.walletOpen && !switching) || App.wizardHold
 
     DotBackground { anchors.fill: parent }
+    Component.onCompleted: {
+        App.backdropSource = window.contentItem   // frosted backdrop behind dialogs
+        Qt.callLater(() => Security.setTitleBarDark(!Theme.light))
+    }
+    // The title bar follows the theme where the system allows it (GNOME on X11, Windows).
+    Connections {
+        target: Theme
+        function onLightChanged() { Security.setTitleBarDark(!Theme.light) }
+    }
+
+    // Theme change: snapshot the window, switch the colours underneath, fade the snapshot out.
+    function crossfade(change) {
+        if (Theme.reduceMotion || !window.visible) { change(); return }
+        const ok = window.contentItem.grabToImage(r => {
+            themeSnap.source = r.url
+            themeSnap.opacity = 1
+            change()
+            themeFade.restart()
+        })
+        if (!ok) change()
+    }
+    Connections {
+        target: App
+        function onThemeChangeRequested(mode) { window.crossfade(() => App.settings.theme = mode) }
+    }
+    Image {
+        id: themeSnap
+        anchors.fill: parent
+        z: 9999
+        opacity: 0
+        visible: opacity > 0
+        cache: false
+        smooth: false
+        NumberAnimation {
+            id: themeFade
+            target: themeSnap
+            property: "opacity"
+            from: 1
+            to: 0
+            duration: Theme.durSlow
+            easing.type: Theme.easeOut
+            onFinished: themeSnap.source = ""   // give the snapshot's memory back
+        }
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -39,12 +85,39 @@ ApplicationWindow {
         Loader {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            sourceComponent: window.showWizard ? wizardComponent : shellComponent
+            sourceComponent: window.switching ? switchingComponent : window.showWizard ? wizardComponent : shellComponent
         }
     }
 
     Component { id: wizardComponent; Wizard {} }
     Component { id: shellComponent; WalletShell {} }
+    Component {
+        id: switchingComponent
+        Item {
+            Column {
+                anchors.centerIn: parent
+                spacing: 14
+                Image {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    source: "qrc:/qt/qml/BeldexGui/images/logo-icon.png"
+                    sourceSize.height: 48
+                    RotationAnimator on rotation { running: true; from: 0; to: 360; duration: 2400; loops: Animation.Infinite }
+                }
+                Mono {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: "Opening " + WalletManager.switchingTo + "…"
+                    color: Theme.green
+                    font.pixelSize: 14
+                }
+                Mono {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: WalletManager.closing ? "Saving the previous wallet" : " "
+                    color: Theme.textFaint
+                    font.pixelSize: 11
+                }
+            }
+        }
+    }
 
     // --- global services ---------------------------------------------------------------------
     Toasts { id: toasts; anchors.fill: parent; z: 100 }
@@ -52,6 +125,26 @@ ApplicationWindow {
     PasswordDialog { id: passwordDialog }
     TxDetailsDialog { id: txDetails }
     NetworkSwitchDialog { id: networkDialog }
+    SetPasswordDialog { id: setPasswordDialog }
+    LockScreen { id: lockScreen }
+
+    Connections {
+        target: Security
+        // Locking drops anything in progress that shows wallet data or could spend: a pending transaction is discarded.
+        function onLockedChanged() {
+            if (!Security.locked) {
+                Security.checkPasswordMissing()
+                return
+            }
+            confirmDialog.close()
+            passwordDialog.close()
+            txDetails.close()
+            networkDialog.close()
+            setPasswordDialog.close()
+        }
+        function onPasswordMissing() { if (!Security.locked) setPasswordDialog.open() }
+        function onApprovalFailed(message) { if (!confirmDialog.opened) toasts.show(message, "error") }
+    }
 
     Connections {
         target: App
@@ -64,6 +157,7 @@ ApplicationWindow {
     Connections {
         target: WalletManager
         function onWalletError(message) { toasts.show(message, "error") }
+        function onWalletNotice(message, tone) { toasts.show(message, tone) }
         // Dialogs may hold objects owned by the wallet that was just closed.
         function onWalletClosed() {
             App.nodeState = ""
@@ -72,11 +166,15 @@ ApplicationWindow {
             txDetails.close()
             passwordDialog.close()
             networkDialog.close()
+            setPasswordDialog.close()
         }
         function onWalletOpened() {
             App.settings.lastWalletPath = WalletManager.wallet.path
+            App.rememberWallet(WalletManager.wallet.path)
             App.page = "overview"
             App.connectWallet()
+            Security.resetIdle()
+            Security.checkPasswordMissing()
         }
     }
 
@@ -90,7 +188,7 @@ ApplicationWindow {
             toasts.show(success ? message + (txids.length ? " · " + txids[0].slice(0, 12) + "…" : "") : message,
                         success ? "ok" : "error")
         }
-        function onMoneyReceived(txid, amount) { toasts.show("Received " + amount + " BDX", "ok") }
+        function onMoneyReceived(txid, amount) { if (!Security.locked) toasts.show("Received " + amount + " BDX", "ok") }
     }
 
     // Quitting saves the wallet and stops a local node we started. Both take seconds, so do them in the

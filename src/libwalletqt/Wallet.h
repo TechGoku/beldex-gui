@@ -213,6 +213,7 @@ public:
 
 signals:
     void secretsReady(const QVariantMap &secrets);  // {} if the password was wrong
+    void transactionApprovalMissing();              // commitTransaction refused: no approval pending
     void passwordChangeDone(bool ok);
     void messageSigned(const QString &signature);
     void messageVerified(bool valid);

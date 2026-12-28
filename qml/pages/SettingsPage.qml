@@ -4,15 +4,41 @@ import BeldexGui
 
 BdxPage {
     id: page
+    wideAt: 1060   // two columns need this much room
     readonly property var w: WalletManager.wallet
     property var secrets: ({})
+    readonly property bool secretsShown: secrets.seed !== undefined
+    property int quickRev: 0
+    readonly property bool quickOn: Security.biometricAvailable && quickRev >= 0 && w && Security.quickUnlockEnabled(w.path)
+
+    // Seeds and keys never stay on screen: hidden after a minute, when the page is left or the app locks, and kept
+    // out of screenshots / screen sharing while shown (Windows).
+    onSecretsShownChanged: Security.setScreenCaptureBlocked(secretsShown)
+    // Drops the seed and keys; the collection pass frees the strings now rather than whenever the engine gets to it.
+    function hideSecrets() {
+        if (secrets.seed === undefined) return
+        secrets = ({})
+        gc()
+    }
+    Timer { interval: 60000; running: page.secretsShown; onTriggered: { page.hideSecrets(); App.toast("Seed and keys hidden", "info") } }
+    Connections {
+        target: Security
+        function onLockedChanged() { if (Security.locked) page.hideSecrets() }
+        function onQuickUnlockChanged(path, enabled, message) {
+            page.quickRev++
+            if (message.length) App.toast(message, "error")
+            else if (page.w && path === page.w.path) App.toast(enabled ? "This wallet now opens with " + Security.biometricName.toLowerCase() : "Opening with " + Security.biometricName.toLowerCase() + " is off", "ok")
+        }
+    }
 
     title: "Settings"
     subtitle: w ? WalletManager.prettyPath(w.path) : ""
 
-    RowLayout {
+    GridLayout {
         Layout.fillWidth: true
-        spacing: 22
+        columns: page.wide ? 2 : 1   // one column in narrow windows
+        columnSpacing: 22
+        rowSpacing: 22
 
         ColumnLayout {
             Layout.fillWidth: true
@@ -59,6 +85,7 @@ BdxPage {
                         Caption { text: "Public remote nodes" }
                         Flow {
                             Layout.fillWidth: true
+                            Layout.preferredWidth: 1   // wraps to the width it gets instead of asking for one long row
                             spacing: 6
                             Repeater {
                                 model: App.publicNodesFor(page.w.netType)
@@ -91,7 +118,15 @@ BdxPage {
                         spacing: 12
                         Layout.fillWidth: true
                         BdxTextField { id: nodeUser; label: "RPC login (optional)"; text: App.settings.nodeUser; Layout.fillWidth: true }
-                        BdxTextField { id: nodePass; label: "RPC password"; text: App.settings.nodePassword; echoMode: TextInput.Password; Layout.fillWidth: true }
+                        BdxTextField {
+                            id: nodePass
+                            label: "RPC password"
+                            text: Security.nodePassword
+                            echoMode: TextInput.Password
+                            help: Security.nodePasswordPersistent ? "Kept in the system keyring, not in the settings file."
+                                                                  : "No system keyring found: kept only until the app closes."
+                            Layout.fillWidth: true
+                        }
                     }
                     BdxSwitch {
                         id: trusted
@@ -200,7 +235,7 @@ BdxPage {
                             if (App.nodeModeFor(net) !== "local") {
                                 App.setNodeFor(net, nodeField.text.trim())
                                 App.settings.nodeUser = nodeUser.text
-                                App.settings.nodePassword = nodePass.text
+                                Security.setNodePassword(nodePass.text)
                                 App.settings.nodeTrusted = trusted.checked
                             }
                             if (App.nodeModeFor(net) === "local" || App.nodeModeFor(net) === "hybrid") {
@@ -243,7 +278,8 @@ BdxPage {
         }
 
         ColumnLayout {
-            Layout.preferredWidth: 460
+            Layout.preferredWidth: page.wide ? 460 : -1
+            Layout.fillWidth: !page.wide
             Layout.alignment: Qt.AlignTop
             spacing: 22
 
@@ -259,6 +295,8 @@ BdxPage {
 
                 Flow {
                     Layout.fillWidth: true
+
+                    Layout.preferredWidth: 1   // wraps to the width it gets instead of asking for one long row
                     spacing: 8
                     BdxButton {
                         text: "Switch network"
@@ -274,6 +312,11 @@ BdxPage {
                     BdxButton { text: "Change password"; onClicked: pwDialog.open() }
                     BdxButton { text: "Rescan…"; onClicked: rescanDialog.open() }
                     BdxButton { text: "Close wallet"; variant: "danger"; onClicked: WalletManager.closeWallet() }
+                    BdxButton {
+                        text: "Delete wallet…"
+                        variant: "danger"
+                        onClicked: { App.deletePath = page.w.path; WalletManager.closeWallet() }  // confirmed on the wallet list
+                    }
                 }
 
                 ColumnLayout {
@@ -285,7 +328,101 @@ BdxPage {
                     CopyField { label: "Public view key"; value: page.secrets.publicViewKey || "" }
                     CopyField { label: "Secret spend key"; value: page.secrets.secretSpendKey || ""; secret: true; valueColor: Theme.amber }
                     CopyField { label: "Public spend key"; value: page.secrets.publicSpendKey || "" }
-                    BdxButton { text: "Hide secrets"; onClicked: page.secrets = ({}) }
+                    BdxButton { text: "Hide secrets"; onClicked: page.hideSecrets() }
+                }
+            }
+
+            Panel {
+                title: "Security"
+                Layout.fillWidth: true
+
+                Caption { text: "Lock after inactivity" }
+                ChipGroup {
+                    current: Security.autoLockMinutes
+                    model: [{ value: 1, label: "1 min" }, { value: 5, label: "5 min" }, { value: 15, label: "15 min" },
+                            { value: 30, label: "30 min" }, { value: 0, label: "Never" }]
+                    onPicked: v => Security.autoLockMinutes = v
+                }
+                Mono {
+                    text: (Security.autoLockMinutes === 0 ? "Auto-lock is off. " : "")
+                        + "The wallet also locks when your screen locks or the computer sleeps. It keeps syncing while locked."
+                    color: Security.autoLockMinutes === 0 ? Theme.amber : Theme.textFaint
+                    font.pixelSize: 11
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
+                BdxSwitch {
+                    text: "Approve every transaction"
+                    description: "Sending, sweeping, staking, BNS and token actions ask for "
+                        + (Security.biometricConfirm ? Security.biometricName.toLowerCase() + " or the wallet password" : "the wallet password")
+                        + " before anything is broadcast. Turning this off takes the password."
+                    checked: Security.txApproval
+                    enabled: !Security.checking
+                    Layout.fillWidth: true
+                    onClicked: {
+                        checked = Qt.binding(() => Security.txApproval)   // follows the real state
+                        if (Security.txApproval)
+                            App.askPassword("Enter the wallet password to stop asking before each transaction.",
+                                            pw => Security.disableTxApproval(pw))
+                        else
+                            Security.enableTxApproval()
+                    }
+                }
+                Mono {
+                    visible: !Security.txApproval
+                    text: "Transactions are sent without asking again. Anyone at this computer while the wallet is unlocked can spend."
+                    color: Theme.amber
+                    font.pixelSize: 11
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
+                BdxSwitch {
+                    visible: Security.biometricPresent
+                    text: "Use " + Security.biometricName + " to unlock and approve"
+                    description: "The lock screen and transaction approvals accept " + Security.biometricName.toLowerCase()
+                        + " as well as the password. It starts by itself; the password always works too. Nothing is stored for this."
+                    checked: Security.useBiometric
+                    enabled: !Security.checking
+                    Layout.fillWidth: true
+                    onClicked: {
+                        checked = Qt.binding(() => Security.useBiometric)
+                        if (Security.useBiometric)
+                            Security.setUseBiometric(false)
+                        else
+                            App.askPassword("Enter the wallet password to use " + Security.biometricName.toLowerCase() + " again.",
+                                            pw => Security.setUseBiometric(true, pw))
+                    }
+                }
+                BdxSwitch {
+                    visible: Security.biometricAvailable
+                    text: "Open this wallet with " + Security.biometricName
+                    description: "From the wallet list, without typing the password. This keeps the password in the system keyring, "
+                        + "handed out only after " + Security.biometricName.toLowerCase() + ". Changing the password turns this off "
+                        + "until you turn it on again."
+                    checked: page.quickOn
+                    enabled: !Security.checking
+                    Layout.fillWidth: true
+                    onClicked: {
+                        checked = Qt.binding(() => page.quickOn)   // the switch follows the real state
+                        if (page.quickOn) Security.disableQuickUnlock(page.w.path)
+                        else App.askPassword("Enter the wallet password to open this wallet with " + Security.biometricName.toLowerCase() + ".",
+                                             pw => Security.enableQuickUnlock(page.w.path, pw))
+                    }
+                }
+                Mono {
+                    visible: !Security.biometricPresent
+                    text: Qt.platform.os === "linux"
+                        ? "Fingerprint unlock and approval appear here when the computer has a fingerprint reader with a finger enrolled (fprintd)."
+                        : "Unlock with Windows Hello or Touch ID isn't available in this build."
+                    color: Theme.textFaint
+                    font.pixelSize: 11
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
+                RowLayout {
+                    spacing: 8
+                    BdxButton { text: "Lock now"; variant: "accent"; onClicked: Security.lock() }
+                    Item { Layout.fillWidth: true }
                 }
             }
 
@@ -295,12 +432,19 @@ BdxPage {
                 ChipGroup {
                     current: App.settings.theme
                     model: [{ value: "dark", label: "Dark" }, { value: "light", label: "Light" }, { value: "system", label: "System" }]
-                    onPicked: v => App.settings.theme = v
+                    onPicked: v => App.setTheme(v)
                 }
                 Mono {
                     text: "System follows your computer's light or dark setting."
                     color: Theme.textFaint
                     font.pixelSize: 11
+                }
+                BdxSwitch {
+                    text: "Reduce motion"
+                    description: "Changes happen at once instead of sliding and fading."
+                    checked: App.settings.reduceMotion
+                    Layout.fillWidth: true
+                    onClicked: App.settings.reduceMotion = checked
                 }
             }
 
@@ -322,6 +466,7 @@ BdxPage {
 
     BdxDialog {
         id: rescanDialog
+        objectName: "rescanDialog"
         title: "Rescan blockchain"
         dialogWidth: 520
         onOpened: { rescanHeight.text = String(page.w.restoreHeight); rescanDate.text = "" }
@@ -367,30 +512,32 @@ BdxPage {
 
     BdxDialog {
         id: pwDialog
+        objectName: "pwDialog"
         title: "Change password"
-        dialogWidth: 460
-        onOpened: { oldPw.text = ""; newPw.text = ""; newPw2.text = "" }
-        BdxTextField { id: oldPw; label: "Current password"; echoMode: TextInput.Password }
-        BdxTextField { id: newPw; label: "New password"; echoMode: TextInput.Password }
-        BdxTextField {
-            id: newPw2
-            label: "Repeat new password"
-            echoMode: TextInput.Password
-            error: text.length > 0 && text !== newPw.text ? "Passwords don't match" : ""
-        }
+        dialogWidth: 520
+        onOpened: { oldPw.text = ""; newPass.clear(); oldPw.field.forceActiveFocus() }
+        onClosed: { oldPw.text = ""; newPass.clear() }
+        BdxTextField { id: oldPw; label: "Current password"; echoMode: TextInput.Password; onAccepted: newPass.focusFirst() }
+        NewPasswordFields { id: newPass; label: "New password"; onAccepted: if (changeBtn.enabled) changeBtn.clicked() }
         footer: [
             Item { Layout.fillWidth: true },
             BdxButton { text: "Cancel"; onClicked: pwDialog.close() },
             BdxButton {
+                id: changeBtn
                 text: "Change"
                 variant: "primary"
-                enabled: newPw.text.length > 0 && newPw.text === newPw2.text && !page.w.busy
-                onClicked: page.w.requestChangePassword(oldPw.text, newPw.text)
+                enabled: oldPw.text.length > 0 && newPass.valid && newPass.password !== oldPw.text && !page.w.busy
+                onClicked: {
+                    page.pendingQuickPassword = page.quickOn ? newPass.password : ""
+                    page.w.requestChangePassword(oldPw.text, newPass.password)
+                }
             }
         ]
     }
+    // Quick unlock keeps the password in the keyring: after a change, store the new one (then forget it here).
+    property string pendingQuickPassword: ""
 
-    onVisibleChanged: if (!visible) secrets = ({})
+    onVisibleChanged: if (!visible) hideSecrets()
 
     // Results of the wallet calls above (they run off the UI thread).
     Connections {
@@ -400,6 +547,13 @@ BdxPage {
         function onMessageVerified(ok) {
             App.toast(ok ? "Signature is valid" : "Signature is NOT valid for this address", ok ? "ok" : "error")
         }
-        function onPasswordChangeDone(ok) { if (ok) pwDialog.close() }
+        function onPasswordChangeDone(ok) {
+            if (ok) {
+                pwDialog.close()
+                if (page.pendingQuickPassword.length)
+                    Security.enableQuickUnlock(page.w.path, page.pendingQuickPassword)
+            }
+            page.pendingQuickPassword = ""
+        }
     }
 }

@@ -15,10 +15,16 @@ BdxPage {
         BdxButton { text: "Export CSV"; onClicked: csvDialog.open() }
     ]
 
-    RowLayout {
+    // Filters and search on one line when they fit, the search under the filters when not.
+    GridLayout {
+        id: filterRow
         Layout.fillWidth: true
-        spacing: 16
+        readonly property bool oneLine: width >= chips.implicitWidth + 360 + 32
+        columns: oneLine ? 3 : 1
+        columnSpacing: 16
+        rowSpacing: 12
         ChipGroup {
+            id: chips
             current: page.h ? page.h.filter : "all"
             model: [
                 { value: "all", label: "All" }, { value: "in", label: "In" }, { value: "out", label: "Out" },
@@ -28,11 +34,11 @@ BdxPage {
              .concat([{ value: "pending", label: "Pending" }])
             onPicked: v => page.h.filter = v
         }
-        Item { Layout.fillWidth: true }
+        Item { Layout.fillWidth: true; visible: filterRow.oneLine }
         BdxTextField {
             placeholderText: page.w && page.w.tokensEnabled ? "Search tx id, note, address, height or ticker" : "Search tx id, note, address or height"
-            Layout.preferredWidth: 380
-            Layout.fillWidth: false
+            Layout.preferredWidth: filterRow.oneLine ? 380 : -1
+            Layout.fillWidth: !filterRow.oneLine
             field.onTextChanged: page.h.search = field.text
         }
     }

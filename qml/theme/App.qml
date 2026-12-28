@@ -14,6 +14,10 @@ QtObject {
 
     // Wizard stays on screen after a create until the user has backed up the seed.
     property bool wizardHold: false
+    // Set by the lock screen's "Forgot password?": the wizard offers recovery for this wallet when it shows.
+    property string recoverPath: ""
+    // Set by Settings › Delete wallet…: the wizard asks to confirm the delete once the wallet has closed.
+    property string deletePath: ""
 
     // --- UI services (Main.qml connects these) -------------------------------------------------
     signal toastRequested(string text, string tone)
@@ -24,16 +28,35 @@ QtObject {
     signal networkSwitchRequested()
     function switchNetwork() { networkSwitchRequested() }
     function showTx(tx) { txDetailsRequested(tx) }
+    // Wallets to offer in the switcher and on the start screen: recent ones first, then the wallet folder's.
+    function knownWallets() {
+        const recent = (settings.recentWallets || []).slice()
+        if (settings.lastWalletPath.length > 0 && recent.indexOf(settings.lastWalletPath) < 0)
+            recent.unshift(settings.lastWalletPath)   // from before the recent list existed
+        return WalletManager.knownWallets(walletDir, recent)
+    }
+    function rememberWallet(path) {
+        const list = (settings.recentWallets || []).filter(p => p !== path)
+        list.unshift(path)
+        settings.recentWallets = list.slice(0, 10)
+    }
 
     // --- settings --------------------------------------------------------------------------------
     // Appearance: Theme follows the saved choice.
     property Binding _themeBinding: Binding { target: Theme; property: "mode"; value: app.settings.theme }
+    property Binding _motionBinding: Binding { target: Theme; property: "reduceMotion"; value: app.settings.reduceMotion }
+    // Theme changes cross-fade (Main.qml takes a snapshot, switches, fades the snapshot out).
+    signal themeChangeRequested(string mode)
+    // The window's content, for the frosted backdrop behind dialogs (Main.qml sets it).
+    property Item backdropSource: null
+    function setTheme(mode) { if (mode !== settings.theme) themeChangeRequested(mode) }
 
     property Settings settings: Settings {
         category: "beldex-gui"
         property string walletDir: ""
         property int netType: 0
         property string lastWalletPath: ""
+        property var recentWallets: []            // most recent first (paths), for the wallet switcher and the list
         property string mainnetNode: "publicnode1.rpcnode.stream:29095"
         property string testnetNode: ""          // optional custom remote testnet node (Auto also tries the public one)
         property string devnetNode: ""
@@ -46,13 +69,22 @@ QtObject {
         property string testnetPeers: ""         // extra peers for the local node, "host:port, host:port"
         property bool daemonPrune: false
         property string nodeUser: ""
-        property string nodePassword: ""
+        property string nodePassword: ""        // legacy: plain text from 0.1.x, moved to the keyring at start
         property bool nodeTrusted: false
         property bool hideBalance: false
         property string theme: "dark"            // "dark" | "light" | "system"
+        property bool reduceMotion: false
     }
 
     readonly property string walletDir: settings.walletDir.length > 0 ? settings.walletDir : WalletManager.defaultWalletDir
+
+    // 0.1.x kept the node's RPC password in the settings file in plain text: move it to the system keyring.
+    Component.onCompleted: {
+        if (settings.nodePassword.length > 0) {
+            Security.setNodePassword(settings.nodePassword)
+            settings.nodePassword = ""
+        }
+    }
 
     // Public remote nodes (from the Beldex Electron wallet). publicnode* verified live on 2026-11-24.
     readonly property var remoteNodes: [
@@ -164,7 +196,7 @@ QtObject {
         // The login and "trusted" belong to the node the user configured. Auto mode may fall back to a public
         // node: that one gets neither (its operator must not receive the credentials or be trusted).
         const own = address === nodeFor(w.netType)
-        w.connectToDaemon(address, own ? settings.nodeUser : "", own ? settings.nodePassword : "", own && settings.nodeTrusted)
+        w.connectToDaemon(address, own ? settings.nodeUser : "", own ? Security.nodePassword : "", own && settings.nodeTrusted)
     }
 
     property Connections _daemonEvents: Connections {
@@ -189,7 +221,7 @@ QtObject {
                 app.nodeState = ""
                 app.toast(message, "error")
                 // still hand the address to the wallet so it keeps retrying
-                if (WalletManager.wallet) WalletManager.wallet.connectToDaemon(app.nodeFor(app._connectNet), app.settings.nodeUser, app.settings.nodePassword, app.settings.nodeTrusted)
+                if (WalletManager.wallet) WalletManager.wallet.connectToDaemon(app.nodeFor(app._connectNet), app.settings.nodeUser, Security.nodePassword, app.settings.nodeTrusted)
             }
         }
         function onStatusChanged() { app._maybeUseSyncedLocal() }

@@ -34,6 +34,8 @@ class WalletManager : public QObject {
     Q_PROPERTY(bool showTestNetworks READ showTestNetworks CONSTANT)
     // Seed of a wallet created in this session, shown once by the wizard, then cleared.
     Q_PROPERTY(QString newWalletSeed READ newWalletSeed NOTIFY newWalletSeedChanged)
+    // The wallet a switch is opening (its name), or "": the window shows "Opening …" instead of the start screen.
+    Q_PROPERTY(QString switchingTo READ switchingTo NOTIFY switchingChanged)
 
 public:
     // Not default-constructible on purpose: QML must use create(), i.e. the instance main() owns.
@@ -77,10 +79,35 @@ public:
     Q_INVOKABLE QString switchNetwork(int netType, const QString &password, double restoreHeight);
     Q_INVOKABLE void clearNewWalletSeed();
 
+    // Thread-safe (reads the .keys file, never the open wallet): checks `password` against the wallet at `path`.
+    bool verifyWalletPassword(const QString &path, const QString &password) const;
+
+    // --- switching wallets -------------------------------------------------------------------------------------
+    // Checks the password first, off the GUI thread, with the current wallet still open: a wrong one changes nothing
+    // (-> switchFailed). Then saves and closes the current wallet and opens the other (-> walletOpened / walletError).
+    Q_INVOKABLE void switchWallet(const QString &path, const QString &password, int netType);
+    // Wallets to offer: `recent` paths first (most recent first), then the wallet folder's; missing ones are dropped.
+    // [{name, path, net (-1 unknown), folder, modified}]
+    Q_INVOKABLE QVariantList knownWallets(const QString &dir, const QStringList &recent) const;
+    QString switchingTo() const { return m_switchingTo; }
+
     // Helpers
     Q_INVOKABLE QString walletPath(const QString &dir, const QString &name) const;
     Q_INVOKABLE bool walletExists(const QString &path) const;
     Q_INVOKABLE QVariantList findWallets(const QString &dir) const;  // [{name, path, modified}]
+
+    // Deleting and recovering a wallet whose password is lost. A wallet is its file plus the files core keeps
+    // next to it (.keys, .address.txt, .lws, …); network siblings and other wallets in the folder are untouched.
+    // deleteWallet moves them to the system trash, or deletes them when `permanent`. Returns "" or an error.
+    Q_INVOKABLE QString deleteWallet(const QString &path, bool permanent);
+    // Where a restore of `path` goes: {dir, name, address (from .address.txt, may be empty), inPlace}. inPlace
+    // when the wallet uses this app's <dir>/<name>/<name> layout, so a restore can take its place.
+    Q_INVOKABLE QVariantMap recoveryTarget(const QString &path) const;
+    // Before restoring over a wallet: rename its files out of the way (<file>.forgotten-<time>). Returns "" or an
+    // error, and renames nothing on error. The next open settles it: if the restore fails the files are put
+    // back; if it opens with the old address they go to the trash; with another address they stay, and
+    // walletNotice says where.
+    Q_INVOKABLE QString setAsideWallet(const QString &path);
     Q_INVOKABLE QString urlToLocalFile(const QUrl &url) const;
     Q_INVOKABLE QString localFileToUrl(const QString &path) const;
     Q_INVOKABLE bool addressValid(const QString &address, int netType) const;
@@ -104,8 +131,15 @@ signals:
     void walletClosed();
     void closingChanged();
     void walletError(const QString &message);
+    void switchingChanged();
+    void switchFailed(const QString &message);   // the password was wrong: the current wallet is still open
+    void walletNotice(const QString &message, const QString &tone);
 
 private:
+    QList<QPair<QString, QString>> m_setAside;  // original path, set-aside path
+    QString m_setAsideAddress;
+    QString putBackWallet();
+    QString discardSetAside();
     using Factory = std::function<std::unique_ptr<bdx::IWallet>(bdx::IEngine &)>;
     void runOpen(const QString &busyText, Factory f, bool captureSeed);
     void setBusy(bool b, const QString &text = {});
@@ -117,4 +151,6 @@ private:
     bool m_busy = false;
     QString m_busyText;
     QString m_newSeed;
+    QString m_switchingTo;
+    int netOfWallet(const QString &path) const;
 };

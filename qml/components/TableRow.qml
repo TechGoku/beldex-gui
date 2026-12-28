@@ -11,6 +11,7 @@ Rectangle {
     Layout.fillWidth: true
     implicitHeight: 46
     color: clickable && ma.containsMouse ? Theme.rowHover : "transparent"
+    Behavior on color { ColorAnimation { duration: Theme.durFast } }
     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
     MouseArea {
         id: ma

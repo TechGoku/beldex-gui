@@ -10,12 +10,16 @@ Flickable {
     property alias subtitle: heading.subtitle
     property alias headerRight: headerRight.data
     default property alias content: column.data
+    // Pages lay out two columns when the content is at least `wideAt` wide, and stack them otherwise.
+    property int wideAt: 900
+    readonly property bool wide: column.width >= wideAt
 
     contentWidth: width
     contentHeight: column.implicitHeight + 120
     clip: true
     boundsBehavior: Flickable.StopAtBounds
-    ScrollBar.vertical: ScrollBar {}
+    ScrollBar.vertical: BdxScrollBar {}
+    SmoothScroll { flickable: root }
 
     ColumnLayout {
         id: column

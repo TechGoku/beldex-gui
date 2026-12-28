@@ -23,6 +23,8 @@ qt_standard_project_setup(REQUIRES 6.8)
 # --------------------------------------------------------------------------------------------
 qt_add_executable(beldex-wallet-gui
     src/main/main.cpp
+    src/main/WindowChrome.cpp
+    src/main/WindowChrome.h
     src/main/ScreenshotTour.h
     src/qt/QRCodeImageProvider.cpp
     src/daemon/DaemonManager.cpp
@@ -41,12 +43,69 @@ qt_add_executable(beldex-wallet-gui
     src/libwalletqt/WalletManager.h
     src/engine/WalletEngine.h
     src/engine/EngineCommon.h
+    src/security/Biometric.cpp
+    src/security/Biometric.h
+    src/security/Hardening.cpp
+    src/security/Hardening.h
+    src/security/SecureStore.cpp
+    src/security/SecureStore.h
+    src/security/Security.cpp
+    src/security/Security.h
     external/qrcodegen/qrcodegen.cpp
 )
 
-target_include_directories(beldex-wallet-gui PRIVATE src src/libwalletqt src/model src/daemon external/qrcodegen)
-target_compile_definitions(beldex-wallet-gui PRIVATE BELDEX_GUI_VERSION="${PROJECT_VERSION}"
-    BELDEX_GUI_DAEMON_HINT="${BELDEX_BUILD_DIR}/bin/beldexd")   # beldexd built by scripts/build-beldex-core.sh
+target_include_directories(beldex-wallet-gui PRIVATE src src/libwalletqt src/model src/daemon src/security external/qrcodegen)
+target_compile_definitions(beldex-wallet-gui PRIVATE BELDEX_GUI_VERSION="${PROJECT_VERSION}")
+# Developer convenience only: look for beldexd in the core build tree. Off by default, so shipped binaries carry no
+# build-machine path (on Windows another user could create such a path, e.g. D:\a\..., and plant a beldexd there).
+option(BELDEX_GUI_DAEMON_HINT_FROM_BUILD "Also look for beldexd in the Beldex core build tree (development builds)" OFF)
+if(BELDEX_GUI_DAEMON_HINT_FROM_BUILD)
+    target_compile_definitions(beldex-wallet-gui PRIVATE BELDEX_GUI_DAEMON_HINT="${BELDEX_BUILD_DIR}/bin/beldexd")
+endif()
+
+# --------------------------------------------------------------------------------------------
+# Security integration (src/security). Linux: Secret Service + fprintd over D-Bus, always on.
+# The Windows and macOS back ends are written but must be built and tested on those systems before a release turns
+# them on, so they are opt-in here (CI keeps building without them).
+# --------------------------------------------------------------------------------------------
+# Windows: Credential Manager (node password, "open this wallet with Windows Hello") and Windows Hello (lock screen,
+# transaction approval, opening wallets) are on; both compile with the MinGW toolchain CI uses. macOS Touch ID and
+# Keychain are still to be built and tested on a Mac, so they stay off there.
+if(WIN32)
+    set(BELDEX_GUI_NATIVE_STORE_DEFAULT ON)
+else()
+    set(BELDEX_GUI_NATIVE_STORE_DEFAULT OFF)
+endif()
+option(BELDEX_GUI_NATIVE_STORE "Windows Credential Manager / macOS Keychain for the node password and opening wallets"
+       ${BELDEX_GUI_NATIVE_STORE_DEFAULT})
+option(BELDEX_GUI_WINDOWS_HELLO "Windows Hello for the lock screen, transaction approval and opening wallets" ON)
+option(BELDEX_GUI_TOUCH_ID "Touch ID for the lock screen, transaction approval and opening wallets" OFF)
+if(UNIX AND NOT APPLE)
+    find_package(Qt6 REQUIRED COMPONENTS DBus)
+    target_link_libraries(beldex-wallet-gui PRIVATE Qt6::DBus)
+    target_sources(beldex-wallet-gui PRIVATE src/security/DBusPrompt.h src/security/FprintListener.h)
+endif()
+if(BELDEX_GUI_NATIVE_STORE AND (WIN32 OR APPLE))
+    target_compile_definitions(beldex-wallet-gui PRIVATE BELDEX_GUI_NATIVE_STORE)
+    if(WIN32)
+        target_link_libraries(beldex-wallet-gui PRIVATE advapi32)
+    endif()
+endif()
+if(BELDEX_GUI_WINDOWS_HELLO AND WIN32)
+    target_compile_definitions(beldex-wallet-gui PRIVATE BELDEX_GUI_WINDOWS_HELLO)
+    target_link_libraries(beldex-wallet-gui PRIVATE runtimeobject)
+endif()
+if(WIN32)
+    target_link_libraries(beldex-wallet-gui PRIVATE wtsapi32 dwmapi)   # lock with the session; title bar colours
+elseif(UNIX AND NOT APPLE)
+    target_link_libraries(beldex-wallet-gui PRIVATE ${CMAKE_DL_LIBS})  # libxcb is opened at run time (WindowChrome.cpp)
+endif()
+if(BELDEX_GUI_TOUCH_ID AND APPLE)
+    enable_language(OBJCXX)
+    target_compile_definitions(beldex-wallet-gui PRIVATE BELDEX_GUI_TOUCH_ID)
+    target_sources(beldex-wallet-gui PRIVATE src/security/Biometric_mac.mm)
+    target_link_libraries(beldex-wallet-gui PRIVATE "-framework LocalAuthentication" "-framework Foundation")
+endif()
 
 file(GLOB_RECURSE BELDEX_GUI_QML RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS qml/*.qml)
 # QML files live under qml/; strip that prefix so they sit at the module root.

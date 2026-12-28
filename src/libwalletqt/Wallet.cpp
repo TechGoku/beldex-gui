@@ -1,6 +1,9 @@
 // Copyright (c) 2026, The Beldex Project
 // SPDX-License-Identifier: BSD-3-Clause
 #include "Wallet.h"
+#include "security/Security.h"
+
+#include <typeinfo>
 
 #include "Amount.h"
 #include "PendingTransaction.h"
@@ -234,8 +237,21 @@ void Wallet::run(const QString &busyText, std::function<R(IWallet &)> work, std:
         beginBusy(busyText);
     IWallet *w = m_w.get();
     const bool userAction = !busyText.isEmpty();
-    QFuture<Guarded<R>> fut = QtConcurrent::run(&m_worker, [w, userAction, work = std::move(work)]() mutable {
-        return guarded<R>(work, *w, userAction);
+    // BELDEX_GUI_TRACE_JOBS=1: log every wallet job that holds the worker for more than half a second (the
+    // worker runs jobs one at a time, so a slow one delays everything queued behind it).
+    static const bool trace = qEnvironmentVariableIsSet("BELDEX_GUI_TRACE_JOBS");
+    const QString label = trace ? (busyText.isEmpty() ? QString::fromLatin1(typeid(R).name()) : busyText) : QString();
+    QFuture<Guarded<R>> fut = QtConcurrent::run(&m_worker, [w, userAction, label, work = std::move(work)]() mutable {
+        QElapsedTimer t;
+        if (trace) {
+            t.start();
+            if (qEnvironmentVariableIntValue("BELDEX_GUI_TRACE_JOBS") > 1)
+                qInfo("wallet job: start  %s", qPrintable(label));
+        }
+        auto r = guarded<R>(work, *w, userAction);
+        if (trace && t.elapsed() > 500)
+            qInfo("wallet job: %lld ms  %s", qint64(t.elapsed()), qPrintable(label));
+        return r;
     });
     auto *watcher = new QFutureWatcher<Guarded<R>>(this);
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, fut, busyText, done = std::move(done)]() mutable {
@@ -376,7 +392,9 @@ double Wallet::syncProgress() const
         return 1.0;
     if (m_daemonHeight == 0)
         return 0.0;
-    const quint64 start = std::min(m_syncStartHeight, m_height);
+    // Measured from the restore height at the earliest: a new wallet reports height 1 at its first poll, before core
+    // jumps to the restore height, and progress from block 1 showed "93%" with months of blocks still to scan.
+    const quint64 start = std::min(std::max(m_syncStartHeight, m_restoreHeight), m_height);
     if (m_daemonHeight <= start)
         return 1.0;
     return std::clamp(double(m_height - start) / double(m_daemonHeight - start), 0.0, 1.0);
@@ -1073,6 +1091,13 @@ void Wallet::commitTransaction(PendingTransaction *tx)
 {
     if (!tx || !tx->raw())
         return;
+    // Nothing is broadcast without an approval (password or OS check) when the user asked for one, whatever
+    // called this: the check lives here, not only in the confirmation dialog.
+    if (auto *sec = Security::instance(); sec && sec->txApproval() && !sec->consumeApproval(m_path)) {
+        emit error(tr("Approve the transaction with your password first"));
+        emit transactionApprovalMissing();
+        return;
+    }
     IPendingTx *raw = tx->raw();
     const bool flash = tx->flash();
     const QString tokenOpId = tx->kind().startsWith(QLatin1String("token-")) ? tx->tokenId() : QString();

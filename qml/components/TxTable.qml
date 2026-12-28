@@ -14,13 +14,17 @@ ColumnLayout {
     signal activated(var tx)
     spacing: 0
 
+    // Narrow tables drop the hash (it is in the details a click away), then the height, instead of squeezing.
+    readonly property int amountWidth: root.showUnits ? 230 : 170
+    readonly property bool showHash: width >= 150 + 120 + amountWidth + 110 + 4 * 12 + 2 * Theme.pad + 160
+    readonly property bool showHeight: width >= 150 + 120 + amountWidth + 110 + 3 * 12 + 2 * Theme.pad
     readonly property var cols: [
         { key: "date", title: "Date", w: 150 },
         { key: "type", title: "Type", w: 120 },
-        { key: "hash", title: "Transaction hash", w: -1 },
-        { key: "amount", title: root.showUnits ? "Amount" : "Amount (BDX)", w: root.showUnits ? 230 : 170 },
+        showHash ? { key: "hash", title: "Transaction hash", w: -1 } : { key: "spacer", title: "", w: -1 },
+        { key: "amount", title: root.showUnits ? "Amount" : "Amount (BDX)", w: amountWidth },
         { key: "conf", title: "Height", w: 110 }
-    ]
+    ].filter(c => c.key !== "conf" || showHeight)
 
     // header row (#242424 like the explorer)
     Rectangle {
@@ -55,7 +59,8 @@ ColumnLayout {
         clip: true
         model: root.model
         boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: ScrollBar { policy: root.scrollable ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
+        ScrollBar.vertical: BdxScrollBar { visible: root.scrollable }
+        SmoothScroll { flickable: list }
 
         delegate: Rectangle {
             id: rowItem
@@ -66,6 +71,7 @@ ColumnLayout {
             width: ListView.view.width
             height: 44
             color: hover.containsMouse ? Theme.rowHover : "transparent"
+            Behavior on color { ColorAnimation { duration: Theme.durFast } }
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
 
             RowLayout {
@@ -80,11 +86,13 @@ ColumnLayout {
                     KindBadge { kind: rowItem.tx.kind; pending: rowItem.tx.pending; anchors.verticalCenter: parent.verticalCenter }
                 }
                 Mono {
+                    visible: root.showHash
                     text: rowItem.tx.hash
                     color: Theme.green
                     elide: Text.ElideMiddle
                     Layout.fillWidth: true
                 }
+                Item { visible: !root.showHash; Layout.fillWidth: true }
                 Mono {
                     readonly property bool zero: rowItem.tx.amount === "0.00" || rowItem.tx.amount === "0"
                     readonly property string unitText: root.showUnits && rowItem.tx.unit ? " " + rowItem.tx.unit : ""
@@ -95,9 +103,10 @@ ColumnLayout {
                     color: zero ? Theme.textFaint : rowItem.tx.incoming ? Theme.green : Theme.text
                     font.bold: true
                     horizontalAlignment: Text.AlignRight
-                    Layout.preferredWidth: root.showUnits ? 230 : 170
+                    Layout.preferredWidth: root.amountWidth
                 }
                 Mono {
+                    visible: root.showHeight
                     text: rowItem.tx.pending ? "mempool" : Number(rowItem.tx.height).toFixed(0)
                     color: rowItem.tx.pending ? Theme.amber : Theme.textDim
                     Layout.preferredWidth: 110

@@ -11,6 +11,7 @@
 #include "libwalletqt/PendingTransaction.h"
 #include "libwalletqt/TokenRegistry.h"
 #include "libwalletqt/WalletManager.h"
+#include "security/Security.h"
 
 #include <QDateTime>
 #include <QFile>
@@ -20,8 +21,15 @@
 #include <QStandardPaths>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQmlExpression>
+#include <QQuickItem>
+#include <QWheelEvent>
+#include <QThread>
+#include <cmath>
 #include <QQuickWindow>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFutureWatcher>
 #include <QPointer>
 #include <QTimer>
@@ -72,6 +80,10 @@ public:
             startDemoTokens();
             return;
         }
+        if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("ui")) {
+            startUi();
+            return;
+        }
         const QString walletDir = tourWalletDir();
         const QString seed = QStringLiteral(
             "orbit cedar lantern meadow quartz falcon ember tundra violet anchor pixel harbor nectar "
@@ -115,6 +127,212 @@ public:
         step(1500, [this] { shot("13-new-wallet-seed"); });
         step(200, [] { QGuiApplication::quit(); });
         next();
+    }
+
+    // BELDEX_GUI_TOUR=ui (demo build) [BELDEX_GUI_TOUR_SIZE=WxH]: every screen and dialog, each page scrolled top to
+    // bottom, for layout review. Run once per size and with --theme=light / dark. Prefix: <W>x<H>-<theme>-.
+    void startUi()
+    {
+        const QString walletDir = tourWalletDir();
+        m_uiWalletDir = walletDir;
+        const QStringList sz = qEnvironmentVariable("BELDEX_GUI_TOUR_SIZE", QStringLiteral("1320x880")).split(QLatin1Char('x'));
+        const int W = sz.value(0).toInt(), H = sz.value(1).toInt();
+        auto *theme = m_engine.singletonInstance<QObject *>("BeldexGui", "Theme");
+        const QString pfx = QStringLiteral("%1x%2-%3-").arg(W).arg(H).arg(theme && theme->property("light").toBool() ? "light" : "dark");
+        const QString seed = QStringLiteral(
+            "orbit cedar lantern meadow quartz falcon ember tundra violet anchor pixel harbor nectar "
+            "summit willow cobalt radar saffron timber zephyr bamboo glacier onyx velvet orbit");
+        auto S = [this, pfx](const QString &n) { shot(pfx + n); };
+        step(300, [this, W, H, walletDir] {
+            if (auto *win = qobject_cast<QQuickWindow *>(m_engine.rootObjects().first()))
+                win->resize(W, H);
+            js(QStringLiteral("App.settings.walletDir = '%1'").arg(walletDir));
+        });
+        step(900, [S] { S("w01-home"); });
+        for (const char *st : {"create", "restoreSeed", "restoreKeys"}) {
+            step(100, [this, st] { setWizardStep(st); });
+            step(500, [S, st] { S(QStringLiteral("w02-%1").arg(QLatin1String(st))); });
+        }
+        // New wallet: seed and verify screens.
+        step(100, [this, walletDir] { setWizardStep("home"); setProp("wizardHold", true); m_mgr.createWallet(walletDir, QStringLiteral("fresh"), QStringLiteral("demo-pass-123"), 1); });
+        step(1800, [S] { S("w03-seed"); });
+        step(100, [this] { jsWizard(QStringLiteral("pickVerifyWords(); step = 'verify'")); });
+        step(500, [S] { S("w04-verify"); });
+        step(100, [this] { jsWizard(QStringLiteral("finish()")); m_mgr.closeWallet(); });
+        step(1200, [this] { jsWizard(QStringLiteral("refreshWallets()")); });
+        step(400, [S] { S("w05-home-with-wallet"); });
+        step(100, [this, walletDir] { jsWizard(QStringLiteral("openPath = '%1'").arg(m_mgr.walletPath(walletDir, QStringLiteral("fresh")))); openNamed("openDialog"); });
+        step(500, [S] { S("w06-open-dialog"); });
+        step(100, [this, walletDir] { closeNamed("openDialog"); callNamed("recoverDialog", "openFor", m_mgr.walletPath(walletDir, QStringLiteral("fresh"))); });
+        step(500, [S] { S("w07-forgot"); });
+        step(100, [this, walletDir] { closeNamed("recoverDialog"); callNamed("deleteDialog", "openFor", m_mgr.walletPath(walletDir, QStringLiteral("fresh"))); });
+        step(500, [S] { S("w08-delete"); });
+        step(100, [this] { closeNamed("deleteDialog"); js(QStringLiteral("App.toast('Moved fresh to the trash', 'ok'); App.toast('Wrong password', 'error')")); });
+        step(400, [S] { S("w09-toasts"); });
+
+        // The wallet: every page, scrolled through.
+        step(3000, [this, walletDir, seed] {
+            m_mgr.restoreFromSeed(walletDir, QStringLiteral("demo"), QStringLiteral("demo-pass-123"), seed, 1,
+                                  m_mgr.estimateHeightForDate(1, QDate::currentDate().addDays(-90).toString(Qt::ISODate)), {});
+        });
+        step(1500, [S] { S("p00-syncing"); });
+        step(9000, [] {});
+        for (const char *p : {"overview", "send", "receive", "history", "staking", "bns", "tokens", "contacts", "settings"}) {
+            const QString page = QString::fromLatin1(p);
+            step(100, [this, page] { setProp("page", page); });
+            step(900, [this, pfx, page] { shootScrolled(pfx + QStringLiteral("p-") + page); });
+        }
+        // Smooth wheel scrolling: one notch on the settings page glides (part-way after 60 ms, about 110 px at the end).
+        step(100, [this] { setProp("page", "settings"); });
+        step(700, [this] {
+            QQuickItem *page = visibleFlickable();
+            if (!page) { check(false, "settings page flickable"); return; }
+            page->setProperty("contentY", 0);
+            auto *win = qobject_cast<QQuickWindow *>(m_engine.rootObjects().first());
+            const QPointF at(win->width() / 2.0, win->height() / 2.0);
+            QWheelEvent ev(at, win->mapToGlobal(at), QPoint(), QPoint(0, -120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(win, &ev);
+            QTimer::singleShot(60, this, [this, page] { m_glideEarly = page->property("contentY").toReal(); });
+        });
+        step(600, [this] {
+            QQuickItem *page = visibleFlickable();
+            const qreal end = page ? page->property("contentY").toReal() : 0;
+            qInfo("tour: wheel glide: %.0f px after 60 ms, %.0f px at the end", m_glideEarly, end);
+            check(m_glideEarly > 1 && m_glideEarly < end - 1 && std::abs(end - 110) < 2, "mouse wheel glides one notch smoothly");
+            if (page) page->setProperty("contentY", 0);
+        });
+        // Dialogs.
+        auto dlg = [this, S](const QString &name, const QString &code, const char *close = nullptr) {
+            step(100, [this, code] { js(code); });
+            step(600, [S, name] { S(name); });
+            step(100, [this, close, code] { js(close ? QString::fromLatin1(close) : QString()); });
+        };
+        step(100, [this] { setProp("page", "send"); });
+        step(200, [this] {
+            if (auto *w = m_mgr.wallet())
+                w->createTransaction({QVariantMap{{"address", w->subaddresses().value(0).toMap().value("address")}, {"amount", QStringLiteral("125.5")}}}, false);
+        });
+        step(1500, [S] { S("d01-confirm-send"); });
+        step(100, [this] { js(QStringLiteral("confirmDialog.close()")); });
+        dlg(QStringLiteral("d02-password"), QStringLiteral("App.askPassword('Your seed gives full control of your funds. Make sure nobody can see your screen.', function(){})"), "passwordDialog.close()");
+        dlg(QStringLiteral("d03-txdetails"), QStringLiteral("App.showTx(WalletManager.wallet.recentTransactions[0])"), "txDetails.close()");
+        dlg(QStringLiteral("d04-network"), QStringLiteral("App.switchNetwork()"), "networkDialog.close()");
+        dlg(QStringLiteral("d05-setpassword"), QStringLiteral("setPasswordDialog.open()"), "setPasswordDialog.close()");
+        step(100, [this] { setProp("page", "settings"); });
+        step(300, [this] { openNamed("rescanDialog"); });
+        step(600, [S] { S("d06-rescan"); });
+        step(100, [this] { closeNamed("rescanDialog"); openNamed("pwDialog"); });
+        step(600, [S] { S("d07-change-password"); });
+        step(100, [this] { closeNamed("pwDialog"); setProp("page", "settings"); });
+        step(300, [this] { if (auto *t = named("moreTab")) { if (t->property("visible").toBool()) QMetaObject::invokeMethod(t, "clicked"); } });
+        step(500, [S] { S("d07b-more-menu"); });
+        step(100, [this] { if (auto *t = named("moreTab")) { if (t->property("visible").toBool()) QMetaObject::invokeMethod(t, "clicked"); } setProp("page", "tokens"); });
+        step(600, [this] { js(QStringLiteral("App.toast('Received 12.5 BDX', 'ok'); App.toast('A long notification that wraps onto a second line because it explains what happened in some detail', 'info')")); });
+        step(400, [S] { S("d08-toasts-on-page"); });
+        step(100, [this] { js(QStringLiteral("App.askPassword('Check toast stacking above a dialog', function(){}); App.toast('Wrong password', 'error')")); });
+        step(500, [S] { S("d09-toast-over-dialog"); });
+        // Switching wallets: the menu, the dialog, a wrong password (the current wallet stays open), then the switch.
+        step(100, [this] { js(QStringLiteral("passwordDialog.close()")); setProp("page", "overview"); });
+        step(400, [this] { if (auto *sh = named("walletShell")) QMetaObject::invokeMethod(sh, "openWalletMenu"); });
+        step(600, [S] { S("s01-wallet-menu"); });
+        step(100, [this, walletDir] {
+            closeNamed("walletMenu");
+            const QVariantMap t{{"name", QStringLiteral("fresh")}, {"path", m_mgr.walletPath(walletDir, QStringLiteral("fresh"))},
+                                {"net", 1}, {"folder", walletDir}};
+            callNamed("switchDialog", "openFor", t);
+        });
+        step(600, [S] { S("s02-switch-dialog"); });
+        step(100, [this, walletDir] {
+            m_switchFailed = false;
+            connect(&m_mgr, &WalletManager::switchFailed, this, [this] { m_switchFailed = true; }, Qt::SingleShotConnection);
+            m_mgr.switchWallet(m_mgr.walletPath(walletDir, QStringLiteral("fresh")), QStringLiteral("wrong-password"), 1);
+        });
+        step(1500, [this, S] {
+            check(m_switchFailed && m_mgr.wallet() && m_mgr.wallet()->name() == QLatin1String("demo"),
+                  "wrong password: switch refused, current wallet still open");
+            closeNamed("switchDialog");
+            S("s03-after-wrong-password");
+            m_mgr.switchWallet(m_mgr.walletPath(m_uiWalletDir, QStringLiteral("fresh")), QStringLiteral("demo-pass-123"), 1);
+        });
+        step(150, [S] { S("s04-switching"); });
+        waitStep(20, "switched to the other wallet", [this] { return m_mgr.wallet() && m_mgr.wallet()->name() == QLatin1String("fresh"); });
+        step(1500, [this, S] {
+            check(m_mgr.switchingTo().isEmpty(), "switch finished");
+            S("s05-switched");
+        });
+        step(100, [this] { Security::instance()->lock(); });
+        step(900, [S] { S("d10-lock"); });
+        step(300, [] { QGuiApplication::quit(); });
+        next();
+    }
+    // Evaluates JavaScript in Main.qml's context (its ids and imports): window, toasts, confirmDialog, App, …
+    // jsWizard: with the wizard as the scope object, so its properties and functions resolve unqualified.
+    QVariant jsWizard(const QString &code) { return js(code, named("wizard")); }
+    QVariant js(const QString &code, QObject *scope = nullptr)
+    {
+        if (code.isEmpty() || m_engine.rootObjects().isEmpty())
+            return {};
+        QObject *root = m_engine.rootObjects().first();
+        QQmlExpression e(qmlContext(root), scope ? scope : root, code);
+        const QVariant v = e.evaluate();
+        if (e.hasError())
+            qWarning("tour: js error: %s (%s)", qPrintable(e.error().toString()), qPrintable(code));
+        return v;
+    }
+    QObject *named(const char *n) const
+    {
+        return m_engine.rootObjects().isEmpty() ? nullptr : m_engine.rootObjects().first()->findChild<QObject *>(QString::fromLatin1(n));
+    }
+    void openNamed(const char *n)
+    {
+        if (auto *o = named(n)) {
+            QMetaObject::invokeMethod(o, "open");
+            return;
+        }
+        QStringList names;
+        for (QObject *c : m_engine.rootObjects().first()->findChildren<QObject *>())
+            if (!c->objectName().isEmpty())
+                names << c->objectName();
+        qWarning("tour: no %s (named: %s)", n, qPrintable(names.join(QLatin1Char(' '))));
+    }
+    void closeNamed(const char *n) { if (auto *o = named(n)) QMetaObject::invokeMethod(o, "close"); }
+    void callNamed(const char *n, const char *method, const QVariant &a)
+    {
+        if (auto *o = named(n))
+            QMetaObject::invokeMethod(o, method, Q_ARG(QVariant, a));
+        else
+            qWarning("tour: no %s", n);
+    }
+    // The largest visible Flickable: the page on screen.
+    QQuickItem *visibleFlickable() const
+    {
+        QQuickItem *best = nullptr;
+        for (QQuickItem *it : m_engine.rootObjects().first()->findChildren<QQuickItem *>()) {
+            if (!it->inherits("QQuickFlickable") || !it->isVisible() || it->height() < 200)
+                continue;
+            if (!best || it->width() * it->height() > best->width() * best->height())
+                best = it;
+        }
+        return best;
+    }
+    // Screenshots of the visible page, scrolled from top to bottom one screen at a time (at most 5).
+    void shootScrolled(const QString &base)
+    {
+        QQuickItem *best = visibleFlickable();
+        if (!best) {
+            shot(base);
+            return;
+        }
+        const qreal total = best->property("contentHeight").toReal(), view = best->height();
+        const int n = std::min(5, std::max(1, int(std::ceil((total - 1) / view))));
+        for (int i = 0; i < n; ++i) {
+            best->setProperty("contentY", std::min(i * view * 0.9, std::max(0.0, total - view)));
+            QCoreApplication::processEvents();
+            QThread::msleep(60);
+            QCoreApplication::processEvents();
+            shot(n == 1 ? base : base + QStringLiteral("-%1").arg(i + 1));
+        }
+        best->setProperty("contentY", 0);
     }
 
     // Real Beldex core: create a brand-new mainnet wallet through WalletManager (in a folder that does not
@@ -352,6 +570,287 @@ public:
             });
             t->start(1000);
         });
+    }
+
+    // BELDEX_GUI_TOUR=ram BELDEX_GUI_TOUR_WALLET=<path> BELDEX_GUI_TOUR_PASSWORD=<pw> [BELDEX_GUI_TOUR_NET=n]: resident memory
+    // with only the overview built, then after every page has been opened once (pages are built on first visit).
+    void startRam()
+    {
+        const QString path = qEnvironmentVariable("BELDEX_GUI_TOUR_WALLET");
+        const QString pw = qEnvironmentVariable("BELDEX_GUI_TOUR_PASSWORD");
+        const int net = qEnvironmentVariableIntValue("BELDEX_GUI_TOUR_NET");
+        auto rss = [] {
+            QFile f(QStringLiteral("/proc/self/status"));
+            if (!f.open(QIODevice::ReadOnly))
+                return -1.0;
+            for (const QByteArray &line : f.readAll().split('\n'))
+                if (line.startsWith("VmRSS:"))
+                    return line.mid(6).trimmed().split(' ').first().toDouble() / 1024.0;
+            return -1.0;
+        };
+        step(300, [this, rss] { qInfo("tour: RSS before opening a wallet: %.1f MB", rss()); });
+        step(300, [this, path, pw, net] { m_mgr.openWallet(path, pw, net); });
+        step(12000, [this, rss] { qInfo("tour: RSS, wallet open, overview only: %.1f MB", rss()); });
+        for (const char *p : {"send", "receive", "history", "staking", "bns", "tokens", "contacts", "settings", "overview"})
+            step(1500, [this, p] { setProp("page", QString::fromLatin1(p)); });
+        step(3000, [this, rss] { qInfo("tour: RSS after opening every page once: %.1f MB", rss()); m_mgr.closeWallet(); });
+        step(3000, [this] { QCoreApplication::exit(0); });
+        next();
+    }
+
+    // BELDEX_GUI_TOUR=recover (testnet, offline is fine): "forgot password" recovery over the old wallet from its
+    // seed (old copy trashed), a failed restore (old wallet put back), a restore with another wallet's seed (old
+    // files kept), then deleting a wallet. Set XDG_DATA_HOME to keep the trashed test files out of your own trash.
+    void startRecover()
+    {
+        const QString dir = tourWalletDir();
+        const QString pw1 = QStringLiteral("violet-orbit-lantern-42"), pw2 = QStringLiteral("amber-quiet-harbor-77");
+        struct State { QString path, addr, seed, otherSeed, notice, tone; int errors = 0; };
+        auto st = std::make_shared<State>();
+        connect(&m_mgr, &WalletManager::walletNotice, this, [st](const QString &m, const QString &t) { st->notice = m; st->tone = t; });
+        connect(&m_mgr, &WalletManager::walletError, this, [st](const QString &) { ++st->errors; });
+        auto closed = [this] { return !m_mgr.wallet() && !m_mgr.closing() && !m_mgr.busy(); };
+        auto forgotten = [st] {
+            const QFileInfo fi(st->path);
+            return fi.absoluteDir().entryList({fi.fileName() + QStringLiteral("*.forgotten-*")}, QDir::Files).size();
+        };
+        // Another wallet, for its seed.
+        step(300, [this, dir, pw1] { m_mgr.createWallet(dir, QStringLiteral("other"), pw1, 1); });
+        waitStep(30, "other wallet created", [this] { return m_mgr.wallet() != nullptr; });
+        // The seed is read the way the app reads it (requestSecrets, off the GUI thread). Core reads keys under its
+        // refresh lock, so on a new wallet this waits for the first scan, which (with patch 0009) waits for the
+        // decoy-distribution download: up to a minute or two without the disk cache. secrets() would freeze the GUI.
+        step(300, [this, st, pw1] {
+            auto *w = m_mgr.wallet();
+            connect(w, &Wallet::secretsReady, this, [st](const QVariantMap &m) { st->otherSeed = m.value("seed").toString(); },
+                    Qt::SingleShotConnection);
+            w->requestSecrets(pw1);
+        });
+        waitStep(180, "other wallet's seed read", [st] { return st->otherSeed.split(' ').size() == 25; });
+        step(100, [this] { setProp("wizardHold", false); m_mgr.closeWallet(); });
+        waitStep(20, "other wallet closed", closed);
+        step(300, [this, dir, pw1] { m_mgr.createWallet(dir, QStringLiteral("rtest"), pw1, 1); });
+        waitStep(30, "wallet created", [this] { return m_mgr.wallet() != nullptr; });
+        // Switching with the real engine: a wrong password leaves this wallet open; the right one switches, and back.
+        step(300, [this, dir] {
+            m_switchFailed = false;
+            connect(&m_mgr, &WalletManager::switchFailed, this, [this] { m_switchFailed = true; }, Qt::SingleShotConnection);
+            m_mgr.switchWallet(m_mgr.walletPath(dir, QStringLiteral("other")), QStringLiteral("not-the-password"), 1);
+        });
+        waitStep(20, "switch with a wrong password is refused", [this] { return m_switchFailed; });
+        step(300, [this, dir, pw1] {
+            check(m_mgr.wallet() && m_mgr.wallet()->name() == QLatin1String("rtest"), "the current wallet stayed open");
+            m_mgr.switchWallet(m_mgr.walletPath(dir, QStringLiteral("other")), pw1, 1);
+        });
+        waitStep(60, "switched to the other wallet", [this] { return m_mgr.wallet() && m_mgr.wallet()->name() == QLatin1String("other"); });
+        step(300, [this, dir, pw1] { m_mgr.switchWallet(m_mgr.walletPath(dir, QStringLiteral("rtest")), pw1, 1); });
+        waitStep(60, "switched back", [this] { return m_mgr.wallet() && m_mgr.wallet()->name() == QLatin1String("rtest") && m_mgr.switchingTo().isEmpty(); });
+        step(300, [this, st, pw1] {
+            auto *w = m_mgr.wallet();
+            st->path = w->path();
+            st->addr = w->primaryAddress();
+            connect(w, &Wallet::secretsReady, this, [st](const QVariantMap &m) { st->seed = m.value("seed").toString(); },
+                    Qt::SingleShotConnection);
+            w->requestSecrets(pw1);
+        });
+        waitStep(180, "seed read", [st] { return st->seed.split(' ').size() == 25; });
+        step(100, [this] { setProp("wizardHold", false); m_mgr.closeWallet(); });
+        waitStep(20, "wallet closed", closed);
+        // Screens: the list with Delete, the "Forgot password" dialog, restore in recovery mode, the delete dialog.
+        auto wizCall = [this](const char *obj, const char *method, const QVariant &a, const QVariant &b = {}) {
+            if (m_engine.rootObjects().isEmpty())
+                return;
+            QObject *o = m_engine.rootObjects().first()->findChild<QObject *>(QString::fromLatin1(obj));
+            if (!o)
+                return;
+            if (b.isValid())
+                QMetaObject::invokeMethod(o, method, Q_ARG(QVariant, a), Q_ARG(QVariant, b));
+            else
+                QMetaObject::invokeMethod(o, method, Q_ARG(QVariant, a));
+        };
+        step(300, [this] {
+            if (auto *wiz = m_engine.rootObjects().first()->findChild<QObject *>(QStringLiteral("wizard")))
+                QMetaObject::invokeMethod(wiz, "refreshWallets");
+        });
+        step(800, [this] { shot("recover-01-list"); });
+        step(100, [wizCall, st] { wizCall("recoverDialog", "openFor", st->path); });
+        step(800, [this] { shot("recover-02-forgot-dialog"); });
+        step(100, [this, wizCall, st] {
+            if (auto *d = m_engine.rootObjects().first()->findChild<QObject *>(QStringLiteral("recoverDialog")))
+                QMetaObject::invokeMethod(d, "close");
+            wizCall("wizard", "startRecovery", st->path, QStringLiteral("restoreSeed"));
+        });
+        step(800, [this] { shot("recover-03-restore-seed"); });
+        step(100, [wizCall, st] { wizCall("wizard", "startRecovery", st->path, QStringLiteral("restoreKeys")); });
+        step(800, [this] { shot("recover-04-restore-keys"); setWizardStep("home"); });
+        step(100, [wizCall, st] { wizCall("deleteDialog", "openFor", st->path); });
+        step(800, [this] { shot("recover-05-delete"); });
+        step(100, [this] {
+            if (auto *d = m_engine.rootObjects().first()->findChild<QObject *>(QStringLiteral("deleteDialog")))
+                QMetaObject::invokeMethod(d, "close");
+        });
+        step(300, [this, st] {
+            const QVariantMap t = m_mgr.recoveryTarget(st->path);
+            check(t.value("inPlace").toBool() && t.value("name") == QStringLiteral("rtest") && t.value("address") == st->addr,
+                  "recovery target: in place, same name, address from .address.txt");
+        });
+
+        // 1. Forgot the password: restore from the seed over the old wallet.
+        step(300, [this, st, dir, pw2] {
+            const QString e = m_mgr.setAsideWallet(st->path);
+            check(e.isEmpty() && !QFileInfo::exists(st->path + QStringLiteral(".keys")), "old wallet moved aside");
+            m_mgr.restoreFromSeed(dir, QStringLiteral("rtest"), pw2, st->seed, 1, 0, {});
+        });
+        waitStep(40, "recovered wallet opens", [this] { return m_mgr.wallet() != nullptr; });
+        step(500, [this, st, forgotten] {
+            check(m_mgr.wallet()->path() == st->path && m_mgr.wallet()->primaryAddress() == st->addr, "same path, same address");
+            check(st->tone == QStringLiteral("ok"), qPrintable(QStringLiteral("notice: ") + st->notice));
+            check(forgotten() == 0, "old copy moved to the trash");
+            m_mgr.closeWallet();
+        });
+        waitStep(20, "recovered wallet closed", closed);
+        step(300, [this, st, pw1, pw2] {
+            check(m_mgr.verifyWalletPassword(st->path, pw2), "new password opens it");
+            check(!m_mgr.verifyWalletPassword(st->path, pw1), "forgotten password no longer does");
+        });
+
+        // 2. A restore that fails puts the old wallet back.
+        step(300, [this, st, dir, pw1] {
+            check(m_mgr.setAsideWallet(st->path).isEmpty(), "set aside again");
+            m_mgr.restoreFromSeed(dir, QStringLiteral("rtest"), pw1,
+                                  QStringLiteral("these are not twenty five valid seed words at all so it fails ok ok ok ok ok ok ok ok ok"), 1, 0, {});
+        });
+        waitStep(40, "bad seed is refused", [st, this] { return st->errors > 0 && !m_mgr.busy(); });
+        step(300, [this, st, pw2, forgotten] {
+            check(!m_mgr.wallet(), "no wallet opened");
+            check(m_mgr.verifyWalletPassword(st->path, pw2) && forgotten() == 0, "old wallet put back intact");
+        });
+
+        // 3. Another wallet's seed: it opens, but the old files are kept.
+        step(300, [this, st, dir, pw1] {
+            st->tone.clear();
+            check(m_mgr.setAsideWallet(st->path).isEmpty(), "set aside for the wrong seed");
+            m_mgr.restoreFromSeed(dir, QStringLiteral("rtest"), pw1, st->otherSeed, 1, 0, {});
+        });
+        waitStep(40, "wrong-seed wallet opens", [this] { return m_mgr.wallet() != nullptr; });
+        step(500, [this, st, forgotten] {
+            check(st->tone == QStringLiteral("error"), qPrintable(QStringLiteral("warned: ") + st->notice));
+            check(forgotten() >= 2, "old wallet's files kept");
+        });
+
+        // 4. Delete.
+        step(300, [this, st] {
+            check(!m_mgr.deleteWallet(st->path, false).isEmpty(), "open wallet cannot be deleted");
+            m_mgr.closeWallet();
+            check(!m_mgr.deleteWallet(st->path, false).isEmpty(), "closing wallet cannot be deleted yet");
+        });
+        waitStep(20, "closed before delete", closed);
+        step(300, [this, st, dir, forgotten] {
+            const QString e = m_mgr.deleteWallet(st->path, false);
+            check(e.isEmpty(), qPrintable(QStringLiteral("deleted to trash ") + e));
+            check(!QFileInfo::exists(st->path + QStringLiteral(".keys")) && !QFileInfo::exists(st->path), "wallet files gone");
+            check(forgotten() >= 2, "set-aside files of the other wallet left alone");
+            const QString other = m_mgr.walletPath(dir, QStringLiteral("other"));
+            const QString e2 = m_mgr.deleteWallet(other, true);
+            check(e2.isEmpty() && !QFileInfo::exists(QFileInfo(other).absolutePath()), "permanent delete removes the empty folder");
+            check(!m_mgr.deleteWallet(other, false).isEmpty(), "deleting a missing wallet reports it");
+        });
+        step(300, [this] { QCoreApplication::exit(m_failures ? 1 : 0); });
+        next();
+    }
+
+    // BELDEX_GUI_TOUR=security: password policy, the "set a password" requirement for a wallet without one, private
+    // wallet files, the lock screen (wrong and right password), quick unlock's keyring round trip, and screenshots.
+    void startSecurity()
+    {
+        auto *sec = Security::instance();
+        const QString walletDir = tourWalletDir();
+        const QString good = QStringLiteral("violet-orbit-lantern-42");
+        // Policy: what is refused and what is accepted.
+        step(300, [this, sec] {
+            auto ok = [sec](const char *p) { return sec->passwordStrength(QString::fromUtf8(p)).value("acceptable").toBool(); };
+            check(!ok(""), "policy: empty password refused");
+            check(!ok("abc12"), "policy: 5 characters refused");
+            check(!ok("password123"), "policy: common password refused");
+            check(!ok("12345678"), "policy: digits run refused");
+            check(!ok("aaaaaaaaaaaaaaaa"), "policy: repeated character refused");
+            check(!ok("qwertyuiop"), "policy: keyboard row refused");
+            check(ok("violet-orbit-lantern-42"), "policy: four-word passphrase accepted");
+            check(ok("Tr0ub4dor&3x!"), "policy: mixed 13 characters accepted");
+        });
+        // A wallet without a password, as older versions allowed: it must be asked for one.
+        auto missing = std::make_shared<bool>(false);
+        connect(sec, &Security::passwordMissing, this, [missing] { *missing = true; });
+        step(300, [this, walletDir] { m_mgr.createWallet(walletDir, QStringLiteral("nopw"), QString(), 1); });
+        step(3000, [this, missing, walletDir] {
+            check(m_mgr.wallet() != nullptr, "wallet without password opened");
+            check(*missing, "missing password detected after opening");
+            setProp("wizardHold", false);
+            Q_UNUSED(walletDir);
+            const QString path = m_mgr.wallet() ? m_mgr.wallet()->path() : QString();
+            const auto groupOther = QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ExeGroup
+                                    | QFileDevice::ReadOther | QFileDevice::WriteOther | QFileDevice::ExeOther;
+            const QFileInfo keys(path + QStringLiteral(".keys")), cache(path), folder(QFileInfo(path).absolutePath());
+            check(keys.isFile() && !(keys.permissions() & groupOther), "keys file is private to this user (0600)");
+            check(cache.isFile() && !(cache.permissions() & groupOther), "wallet file is private to this user (0600)");
+            check(folder.isDir() && !(folder.permissions() & groupOther), "wallet folder is private to this user (0700)");
+        });
+        step(800, [this] { shot("security-set-password-required"); });
+        step(300, [this, good] {
+            auto *w = m_mgr.wallet();
+            auto conn = std::make_shared<QMetaObject::Connection>();
+            *conn = connect(w, &Wallet::passwordChangeDone, this, [this, conn](bool ok) {
+                disconnect(*conn);
+                check(ok, "password set on the wallet that had none");
+            });
+            w->requestChangePassword(QString(), good);
+        });
+        step(2500, [this, good] {
+            const QString path = m_mgr.wallet()->path();
+            check(!m_mgr.verifyWalletPassword(path, QString()), "empty password no longer opens it");
+            check(m_mgr.verifyWalletPassword(path, good), "new password opens it");
+        });
+        // Lock screen.
+        auto failed = std::make_shared<int>(0);
+        connect(sec, &Security::unlockFailed, this, [failed](const QString &) { ++*failed; });
+        step(300, [this, sec] { setProp("page", "overview"); sec->lock(); });
+        step(800, [this, sec] { check(sec->locked(), "Lock now locks"); shot("security-locked"); sec->unlockWithPassword(QStringLiteral("wrong-password")); });
+        step(2500, [this, sec, failed, good] {
+            check(*failed == 1 && sec->locked(), "wrong password keeps it locked");
+            sec->unlockWithPassword(good);
+        });
+        step(2500, [this, sec] { check(!sec->locked(), "right password unlocks"); setProp("page", "settings"); });
+        step(1200, [this] { shot("security-settings"); });
+        // Quick unlock: the password goes into the system keyring and comes out again (the fingerprint itself needs a
+        // finger, so it is not part of the tour).
+        step(300, [this, sec, good] {
+            if (!sec->biometricAvailable()) {
+                qInfo("tour: quick unlock not available here (no reader with an enrolled finger, or no keyring); skipped");
+                return;
+            }
+            const QString path = m_mgr.wallet()->path();
+            auto conn = std::make_shared<QMetaObject::Connection>();
+            *conn = connect(sec, &Security::quickUnlockChanged, this, [this, conn, sec, path](const QString &p, bool on, const QString &msg) {
+                disconnect(*conn);
+                check(p == path && on && msg.isEmpty(), "quick unlock turned on (password stored in the keyring)");
+                check(sec->quickUnlockEnabled(path), "quick unlock reported on");
+                auto c2 = std::make_shared<QMetaObject::Connection>();
+                *c2 = connect(sec, &Security::quickUnlockChanged, this, [this, c2, sec, path](const QString &, bool on2, const QString &) {
+                    disconnect(*c2);
+                    check(!on2 && !sec->quickUnlockEnabled(path), "quick unlock turned off (removed from the keyring)");
+                });
+                sec->disableQuickUnlock(path);
+            });
+            sec->enableQuickUnlock(path, good);
+        });
+        step(4000, [this] { m_mgr.closeWallet(); });
+        step(2500, [this] { setWizardStep("create"); });
+        step(800, [this] { shot("security-create-wallet"); });
+        step(500, [this] {
+            qInfo("tour: %s (%d failure%s)", m_failures ? "FAILED" : "OK", m_failures, m_failures == 1 ? "" : "s");
+            QCoreApplication::exit(m_failures ? 1 : 0);
+        });
+        next();
     }
 
     // BELDEX_GUI_TOUR=secrets: show the seed and keys (and copy them) again and again, during a scan and after.
@@ -617,6 +1116,7 @@ public:
     // send, sweep, register, mint, burn, update, owner lookup, history — then a mainnet wallet must show none.
     void startDemoTokens()
     {
+        m_walletPw = QStringLiteral("demo");
         const QString walletDir = tourWalletDir();
         const QString seed = QStringLiteral(
             "orbit cedar lantern meadow quartz falcon ember tundra violet anchor pixel harbor nectar "
@@ -670,6 +1170,25 @@ public:
             check(m_tx && m_tx->unit() == QLatin1String("BLINK") && m_tx->amount() == QLatin1String("1,500.25"),
                   "token send is confirmed in BLINK (1,500.25)");
             shot("tokens-confirm-send");
+            // Without an approval nothing is broadcast, even when commitTransaction is called directly.
+            auto *w = m_mgr.wallet();
+            bool refused = false;
+            const auto c = connect(w, &Wallet::transactionApprovalMissing, this, [&refused] { refused = true; });
+            w->commitTransaction(m_tx);
+            disconnect(c);
+            check(refused && m_tx, "commit without an approval is refused");
+            // A wrong password approves nothing.
+            const QString right = m_walletPw;
+            m_walletPw = QStringLiteral("wrong-password");
+            bool failed = false;
+            const auto c2 = connect(Security::instance(), &Security::approvalFailed, this, [&failed] { failed = true; });
+            QEventLoop loop;
+            QTimer::singleShot(4000, &loop, &QEventLoop::quit);
+            Security::instance()->approveWithPassword(m_walletPw);
+            loop.exec();
+            disconnect(c2);
+            m_walletPw = right;
+            check(failed && !Security::instance()->hasApproval(w->path()), "wrong password grants no approval");
             commitLast();
         });
         step(1500, [this] {
@@ -767,6 +1286,7 @@ public:
     // wallet each call must come back with core's error instead of a transaction.
     void startRealTokens()
     {
+        m_walletPw = QStringLiteral("x");
         const QString walletDir = tourWalletDir();
         const int minutes = qEnvironmentVariableIntValue("BELDEX_GUI_TOUR_MINUTES") > 0 ? qEnvironmentVariableIntValue("BELDEX_GUI_TOUR_MINUTES") : 15;
         step(500, [this, walletDir] { m_mgr.createWallet(walletDir, QStringLiteral("tok"), QStringLiteral("x"), 1); });
@@ -837,6 +1357,7 @@ public:
     // folder: it changes the testnet node setting.
     void startChainTokens()
     {
+        m_walletPw = QStringLiteral("x");
         const QString walletDir = tourWalletDir();
         const QString node = qEnvironmentVariable("BELDEX_GUI_TOUR_NODE", QStringLiteral("127.0.0.1:28081"));
         const QString seedA = qEnvironmentVariable("BELDEX_GUI_TOUR_SEED_A");
@@ -1149,9 +1670,42 @@ public:
             check(false, qPrintable(QStringLiteral("transaction built (wallet error: %1)").arg(m_lastError)));
             return stopTour();
         }
-        m_mgr.wallet()->commitTransaction(m_tx);
+        approveAndCommit();
         m_tx = nullptr;
         waitForQuiet([this] { return m_commitOk != -1; }, 120);
+    }
+    // Approves the next transaction the way the confirmation dialog does (Settings › Security › "Approve every
+    // transaction" is on by default): the wallet password, checked off the GUI thread. Waits up to 15 s.
+    bool approveNext()
+    {
+        auto *sec = Security::instance();
+        if (!sec || !sec->txApproval())
+            return true;
+        QEventLoop loop;
+        bool ok = false;
+        const auto c1 = connect(sec, &Security::approvalGranted, &loop, [&] { ok = true; loop.quit(); });
+        const auto c2 = connect(sec, &Security::approvalFailed, &loop, [&](const QString &m) {
+            qWarning("tour: approval failed: %s", qPrintable(m));
+            loop.quit();
+        });
+        QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+        sec->approveWithPassword(m_walletPw);
+        loop.exec();
+        disconnect(c1);
+        disconnect(c2);
+        check(ok, "transaction approved with the wallet password");
+        return ok;
+    }
+    // Approves m_tx and commits it. An open confirmation dialog commits by itself once approved (as for a user who
+    // touched the reader or typed the password there); only when nothing took it is it committed here.
+    void approveAndCommit()
+    {
+        auto *sec = Security::instance();
+        if (sec && sec->txApproval()) {
+            if (!approveNext() || !sec->hasApproval(m_mgr.wallet()->path()))
+                return;
+        }
+        m_mgr.wallet()->commitTransaction(m_tx);
     }
     // A chain step failed: later steps depend on it, so stop here.
     void stopTour()
@@ -1221,7 +1775,7 @@ public:
     void commitLast()
     {
         if (m_tx)
-            m_mgr.wallet()->commitTransaction(m_tx);
+            approveAndCommit();
         m_tx = nullptr;
     }
     static QString tokenId(Wallet *w, const char *ticker)
@@ -1247,6 +1801,18 @@ public:
         }
         if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("nodes")) {
             startNodes();
+            return;
+        }
+        if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("ram")) {
+            startRam();
+            return;
+        }
+        if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("security")) {
+            startSecurity();
+            return;
+        }
+        if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("recover")) {
+            startRecover();
             return;
         }
         if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("secrets")) {
@@ -1435,6 +2001,10 @@ private:
     bool m_hold = false;
     QString m_mainAddr, m_testAddr;
     QPointer<PendingTransaction> m_tx;
+    QString m_walletPw;   // the tour wallet's password, for transaction approval
+    QString m_uiWalletDir;
+    qreal m_glideEarly = 0;
+    bool m_switchFailed = false;
     QString m_lastError;
     QString m_tokId;
     QString m_ticker, m_addrB, m_keyB;

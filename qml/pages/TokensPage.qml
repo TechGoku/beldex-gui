@@ -7,6 +7,7 @@ import BeldexGui
 // tokens_by_owner — plus a searchable copy of the chain's token registry.
 BdxPage {
     id: page
+    wideAt: 1060   // two columns need this much room
     readonly property var w: WalletManager.wallet
     readonly property var reg: w ? w.tokenRegistry : null
 
@@ -64,9 +65,11 @@ BdxPage {
         StatTile { label: "BDX for fees"; value: App.money(page.w.unlockedBalance); unit: "BDX"; sub: "unlocked" }
     }
 
-    RowLayout {
+    GridLayout {
         Layout.fillWidth: true
-        spacing: 22
+        columns: page.wide ? 2 : 1   // one column in narrow windows
+        columnSpacing: 22
+        rowSpacing: 22
 
         ColumnLayout {
             Layout.fillWidth: true
@@ -81,7 +84,7 @@ BdxPage {
                 spacing: 0
                 Layout.fillWidth: true
 
-                TableHeader { cols: [["Token", -1], ["Balance", 170], ["Unlocked", 170], ["", 150]] }
+                TableHeader { cols: [["Token", -1], ["Balance", 140], ["Unlocked", 140], ["", 160]] }
                 Repeater {
                     model: page.w.tokens
                     delegate: TableRow {
@@ -94,15 +97,16 @@ BdxPage {
                             Mono { text: bal.modelData.fullName; color: Theme.textDim; elide: Text.ElideRight; Layout.fillWidth: true }
                             Mono { text: "yours"; color: Theme.blue; font.pixelSize: 10; visible: bal.modelData.mine }
                         }
-                        Mono { text: App.money(bal.modelData.balance); horizontalAlignment: Text.AlignRight; Layout.preferredWidth: 170; font.bold: true }
+                        Mono { text: App.money(bal.modelData.balance); horizontalAlignment: Text.AlignRight; Layout.preferredWidth: 140; elide: Text.ElideLeft; font.bold: true }
                         Mono {
                             text: App.money(bal.modelData.unlocked)
                             color: bal.modelData.locked ? Theme.amber : Theme.text
                             horizontalAlignment: Text.AlignRight
-                            Layout.preferredWidth: 170
+                            elide: Text.ElideLeft
+                            Layout.preferredWidth: 140
                         }
                         RowLayout {
-                            Layout.preferredWidth: 150
+                            Layout.preferredWidth: 160
                             Layout.fillWidth: false   // nested layouts fill by default, which shifts the columns
                             spacing: 6
                             Item { Layout.fillWidth: true }
@@ -177,8 +181,9 @@ BdxPage {
         }
 
         ColumnLayout {
-            Layout.preferredWidth: 440
-            Layout.maximumWidth: 440
+            Layout.preferredWidth: page.wide ? 440 : -1
+            Layout.fillWidth: !page.wide
+            Layout.maximumWidth: page.wide ? 440 : Infinity
             Layout.alignment: Qt.AlignTop
             spacing: 22
 
@@ -260,6 +265,7 @@ BdxPage {
                 Caption { text: "What" }
                 Flow {
                     Layout.fillWidth: true
+                    Layout.preferredWidth: 1   // wraps to the width it gets instead of asking for one long row
                     spacing: 0
                     ChipGroup {
                         current: page.sweepWhat
@@ -352,6 +358,7 @@ BdxPage {
     // --- mint / burn / update -----------------------------------------------------------------------
     BdxDialog {
         id: actionDialog
+        objectName: "actionDialog"
         property string mode: "mint"
         property var tok: ({})
         title: mode === "mint" ? "Mint " + (tok.ticker || "")
@@ -425,6 +432,7 @@ BdxPage {
     // --- registry entry -----------------------------------------------------------------------------
     BdxDialog {
         id: infoDialog
+        objectName: "infoDialog"
         property var tok: ({})
         title: (tok.ticker || "") + " · " + (tok.fullName || "")
         function show(t) { tok = t; open() }

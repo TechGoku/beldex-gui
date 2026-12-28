@@ -43,7 +43,7 @@ BdxPage {
         function onSynchronizedChanged() { page.refreshFee() }
         function onTransactionCommitted(success) { if (success) page.reset() }
     }
-    Component.onCompleted: refreshFee()
+    Component.onCompleted: { refreshFee(); applyArgs() }   // also when created by the first visit (WalletShell loads pages lazily)
 
     // Prefill from Contacts / URI / Tokens. App.go() sets pageArgs before page, so apply on either change.
     function applyArgs() {
@@ -61,9 +61,11 @@ BdxPage {
         function onPageChanged() { page.applyArgs() }
     }
 
-    RowLayout {
+    GridLayout {
         Layout.fillWidth: true
-        spacing: 22
+        columns: page.wide ? 2 : 1   // one column in narrow windows
+        columnSpacing: 22
+        rowSpacing: 22
 
         Panel {
             title: "Recipients"
@@ -207,7 +209,8 @@ BdxPage {
 
         Panel {
             title: "Network parameters"
-            Layout.preferredWidth: 360
+            Layout.preferredWidth: page.wide ? 360 : -1
+            Layout.fillWidth: !page.wide
             Layout.alignment: Qt.AlignTop
             KeyValue { key: "Base fee"; keyWidth: 120; value: "0.0001 BDX / output\n+ 0.006666 BDX / kB" }
             KeyValue { key: "Flash fee"; keyWidth: 120; value: "0.0003 BDX / output\n+ 0.019998 BDX / kB" }
@@ -224,15 +227,15 @@ BdxPage {
         }
     }
 
-    Menu {
+    BdxMenu {
         id: assetMenu
-        MenuItem { text: "BDX"; font.family: Theme.mono; onTriggered: page.asset = "" }
+        BdxMenuItem { text: "BDX"; active: page.asset === ""; onTriggered: page.asset = "" }
         Instantiator {
             model: page.w && page.w.tokensEnabled ? page.w.tokens : []
-            delegate: MenuItem {
+            delegate: BdxMenuItem {
                 required property var modelData
                 text: modelData.ticker + "  ·  " + modelData.unlocked + " unlocked" + (modelData.fullName ? "  ·  " + modelData.fullName : "")
-                font.family: Theme.mono
+                active: page.asset === modelData.tokenId
                 onTriggered: page.asset = modelData.tokenId
             }
             onObjectAdded: (index, object) => assetMenu.insertItem(index + 1, object)
@@ -240,16 +243,15 @@ BdxPage {
         }
     }
 
-    Menu {
+    BdxMenu {
         id: bookMenu
         property int target: 0
         function openFor(i) { target = i; popup() }
         Instantiator {
             model: page.w ? page.w.addressBook : []
-            delegate: MenuItem {
+            delegate: BdxMenuItem {
                 required property var modelData
                 text: modelData.description + "  ·  " + WalletManager.shortAddress(modelData.address, 6)
-                font.family: Theme.mono
                 onTriggered: recipients.setProperty(bookMenu.target, "address", modelData.address)
             }
             onObjectAdded: (index, object) => bookMenu.insertItem(index, object)

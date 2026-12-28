@@ -9,9 +9,11 @@ BdxPage {
     title: "Contacts"
     subtitle: "Saved addresses. Stored encrypted inside this wallet file."
 
-    RowLayout {
+    GridLayout {
         Layout.fillWidth: true
-        spacing: 22
+        columns: page.wide ? 2 : 1   // one column in narrow windows
+        columnSpacing: 22
+        rowSpacing: 22
 
         Panel {
             title: "Address book"
@@ -55,7 +57,8 @@ BdxPage {
 
         Panel {
             title: "Add contact"
-            Layout.preferredWidth: 400
+            Layout.preferredWidth: page.wide ? 400 : -1
+            Layout.fillWidth: !page.wide
             Layout.alignment: Qt.AlignTop
             BdxTextField { id: name; label: "Name"; placeholderText: "Alice" }
             BdxTextField {

@@ -24,6 +24,7 @@ Rectangle {
                 Layout.preferredWidth: modelData[1] > 0 ? modelData[1] : -1
                 Layout.fillWidth: modelData[1] < 0
                 horizontalAlignment: index > 0 && index < root.cols.length - 1 ? Text.AlignRight : Text.AlignLeft
+                elide: Text.ElideRight
             }
         }
     }

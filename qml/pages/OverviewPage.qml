@@ -53,6 +53,7 @@ BdxPage {
         headerExtra: BdxButton { compact: true; text: "Manage"; onClicked: App.go("tokens") }
         Flow {
             Layout.fillWidth: true
+            Layout.preferredWidth: 1   // wraps to the width it gets instead of asking for one long row
             spacing: 28
             Repeater {
                 model: page.w.tokens
@@ -72,9 +73,11 @@ BdxPage {
         }
     }
 
-    RowLayout {
+    GridLayout {
         Layout.fillWidth: true
-        spacing: 22
+        columns: page.wide ? 2 : 1   // one column in narrow windows
+        columnSpacing: 22
+        rowSpacing: 22
 
         Panel {
             title: "Recent transactions"
@@ -96,7 +99,8 @@ BdxPage {
 
         Panel {
             title: "Your address"
-            Layout.preferredWidth: 330
+            Layout.preferredWidth: page.wide ? 330 : -1
+            Layout.fillWidth: !page.wide
             Layout.alignment: Qt.AlignTop
             Rectangle {
                 Layout.alignment: Qt.AlignHCenter

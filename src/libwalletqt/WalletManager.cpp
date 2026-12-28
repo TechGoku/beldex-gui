@@ -4,8 +4,13 @@
 
 #include "Wallet.h"
 
+#include "security/Hardening.h"
+#include "security/SecureStore.h"
+
 #include <QClipboard>
 #include <QDate>
+#include <QDateTime>
+#include <algorithm>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -13,6 +18,7 @@
 #include <QGuiApplication>
 #include <QMimeData>
 #include <QTimer>
+#include <QSet>
 #include <QStandardPaths>
 #include <QUrl>
 #include <QUrlQuery>
@@ -105,7 +111,21 @@ void WalletManager::runOpen(const QString &busyText, Factory f, bool captureSeed
         watcher->deleteLater();
         Result r = fut.takeResult();
         setBusy(false);
+        // A switch ends here; cleared only once the new wallet is announced (or on error), so the window never shows
+        // the start screen in between.
+        auto endSwitch = [this] {
+            if (!m_switchingTo.isEmpty()) {
+                m_switchingTo.clear();
+                emit switchingChanged();
+            }
+        };
         if (!r.wallet) {
+            endSwitch();
+            if (!m_setAside.isEmpty()) {  // a restore over a set-aside wallet failed: put the old one back
+                const QString e = putBackWallet();
+                if (!e.isEmpty())
+                    r.error += QLatin1String(" · ") + e;
+            }
             emit walletError(r.error);
             return;
         }
@@ -113,7 +133,22 @@ void WalletManager::runOpen(const QString &busyText, Factory f, bool captureSeed
         emit newWalletSeedChanged();
         m_wallet = new Wallet(m_engine.get(), std::move(r.wallet), this);
         QQmlEngine::setObjectOwnership(m_wallet, QQmlEngine::CppOwnership);
+        // Wallets made by earlier versions or other apps may be readable by other users of this machine.
+        bdx::hardening::restrictWalletFiles(m_wallet->path());
+        if (!m_setAside.isEmpty()) {
+            if (m_setAsideAddress.isEmpty() || m_setAsideAddress == m_wallet->primaryAddress()) {
+                const QString e = discardSetAside();
+                emit walletNotice(e.isEmpty() ? tr("Wallet recovered with a new password. The old copy is in the trash.") : e,
+                                  e.isEmpty() ? QStringLiteral("ok") : QStringLiteral("info"));
+            } else {
+                const QString kept = QFileInfo(m_setAside.first().second).fileName();
+                m_setAside.clear();
+                emit walletNotice(tr("This seed or key belongs to a different wallet. The previous wallet's files were kept as %1 …")
+                                      .arg(kept), QStringLiteral("error"));
+            }
+        }
         emit walletChanged();
+        endSwitch();
         emit walletOpened();
     });
     watcher->setFuture(fut);
@@ -205,16 +240,7 @@ QVariantMap WalletManager::networkSibling(int net) const
         }
     }
     // Which network a wallet file is on, from the address core writes next to it; -1 if unknown.
-    auto netOf = [this](const QString &path) {
-        QFile f(path + QStringLiteral(".address.txt"));
-        if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
-            return -1;
-        const QString address = QString::fromUtf8(f.readLine()).trimmed();
-        for (int n : {0, 1, 2})
-            if (m_engine->addressValid(address, NetType(n)))
-                return n;
-        return -1;
-    };
+    auto netOf = [this](const QString &path) { return netOfWallet(path); };
     const QString preferred = stem + QLatin1Char('-') + netSuffix(net);
     for (const QString &name : {preferred, stem}) {
         const QString path = dir.filePath(name);
@@ -274,7 +300,7 @@ void WalletManager::closeWallet()
     Wallet *w = m_wallet;
     m_wallet = nullptr;
     emit walletChanged();
-    m_newSeed.clear();
+    bdx::secure::wipe(m_newSeed);   // overwrite the 25 words, not just release them
     emit newWalletSeedChanged();
 
     // Saving the wallet and shutting down core take a second or more (longer for big wallets), so do it
@@ -309,9 +335,14 @@ void WalletManager::waitForClose()
     m_pool.waitForDone();
 }
 
+bool WalletManager::verifyWalletPassword(const QString &path, const QString &password) const
+{
+    return !path.isEmpty() && m_engine->verifyPassword(path + QStringLiteral(".keys"), password);
+}
+
 void WalletManager::clearNewWalletSeed()
 {
-    m_newSeed.clear();
+    bdx::secure::wipe(m_newSeed);   // overwrite the 25 words, not just release them
     emit newWalletSeedChanged();
 }
 
@@ -338,6 +369,192 @@ QVariantList WalletManager::findWallets(const QString &dir) const
                                {"modified", QFileInfo(path + QStringLiteral(".keys")).lastModified().toString(QStringLiteral("yyyy-MM-dd HH:mm"))}};
     }
     return out;
+}
+
+// The files that make up the wallet at `path`. Names may contain dots, so only known suffixes count:
+// "a.keys" is wallet a's, while "a.b.keys" belongs to wallet "a.b".
+static QStringList walletFiles(const QString &path)
+{
+    static const char *const suffixes[] = {"", ".keys", ".address.txt", ".lws", ".mms", ".background", ".background.keys"};
+    QStringList out;
+    for (const char *sfx : suffixes) {
+        const QString f = path + QLatin1String(sfx);
+        if (QFileInfo(f).isFile())
+            out << f;
+    }
+    return out;
+}
+
+static QString walletBase(QString path)
+{
+    if (path.endsWith(QStringLiteral(".keys")))
+        path.chop(5);
+    return QFileInfo(path).absoluteFilePath();
+}
+
+static bool isOwnLayout(const QString &path)
+{
+    const QFileInfo fi(path);
+    return fi.absoluteDir().dirName() == fi.fileName();
+}
+
+// The network of a wallet, from the address core writes next to it; -1 if unknown.
+int WalletManager::netOfWallet(const QString &path) const
+{
+    QFile f(path + QStringLiteral(".address.txt"));
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+        return -1;
+    const QString address = QString::fromUtf8(f.readLine(256)).trimmed();
+    for (int n : {0, 1, 2})
+        if (m_engine->addressValid(address, NetType(n)))
+            return n;
+    return -1;
+}
+
+QVariantList WalletManager::knownWallets(const QString &dir, const QStringList &recent) const
+{
+    QVariantList out;
+    QSet<QString> seen;
+    auto add = [&](const QString &raw) {
+        const QString path = walletBase(raw);
+        if (path.isEmpty() || seen.contains(path) || !QFileInfo::exists(path + QStringLiteral(".keys")))
+            return;
+        seen.insert(path);
+        out << QVariantMap{{"name", QFileInfo(path).fileName()},
+                           {"path", path},
+                           {"net", netOfWallet(path)},
+                           {"folder", prettyPath(QFileInfo(path).absolutePath())},
+                           {"modified", QFileInfo(path + QStringLiteral(".keys")).lastModified().toString(QStringLiteral("yyyy-MM-dd HH:mm"))}};
+    };
+    for (const QString &p : recent)
+        add(p);
+    for (const QVariant &v : findWallets(dir))
+        add(v.toMap().value(QStringLiteral("path")).toString());
+    return out;
+}
+
+void WalletManager::switchWallet(const QString &rawPath, const QString &password, int net)
+{
+    const QString path = walletBase(rawPath);
+    if (m_busy || !m_switchingTo.isEmpty())
+        return;
+    if (m_wallet && QFileInfo(m_wallet->path()).absoluteFilePath() == path) {
+        emit switchFailed(tr("This wallet is already open"));
+        return;
+    }
+    // The password check reads the keys file only; it runs beside a wallet that may be busy (or still closing).
+    auto pw = std::make_shared<QString>(password);
+    auto *watcher = new QFutureWatcher<bool>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, path, pw, net] {
+        watcher->deleteLater();
+        if (!watcher->result()) {
+            bdx::secure::wipe(*pw);
+            emit switchFailed(tr("Wrong password"));
+            return;
+        }
+        m_switchingTo = QFileInfo(path).fileName();
+        emit switchingChanged();
+        openWallet(path, *pw, net);
+        bdx::secure::wipe(*pw);
+    });
+    watcher->setFuture(QtConcurrent::run([this, path, pw] { return verifyWalletPassword(path, *pw); }));
+}
+
+QString WalletManager::deleteWallet(const QString &rawPath, bool permanent)
+{
+    const QString path = walletBase(rawPath);
+    if (m_busy || m_closing > 0)
+        return tr("Wait for the wallet to finish closing, then try again.");
+    if (m_wallet && QFileInfo(m_wallet->path()).absoluteFilePath() == path)
+        return tr("Close this wallet before deleting it.");
+    const QStringList files = walletFiles(path);
+    if (!files.contains(path + QStringLiteral(".keys")))
+        return tr("No wallet found at %1").arg(prettyPath(path));
+    QStringList failed;
+    for (const QString &f : files) {
+        QFile file(f);
+        if (!(permanent ? file.remove() : file.moveToTrash()))
+            failed << QFileInfo(f).fileName();
+    }
+    if (!failed.isEmpty())
+        return permanent ? tr("Could not delete %1").arg(failed.join(QStringLiteral(", ")))
+                         : tr("Could not move %1 to the trash").arg(failed.join(QStringLiteral(", ")));
+    // This app's own folder for the wallet: remove it once nothing of value is left (hidden caches only).
+    if (isOwnLayout(path)) {
+        QDir dir = QFileInfo(path).absoluteDir();
+        const auto rest = dir.entryInfoList(QDir::Files | QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot);
+        if (std::all_of(rest.begin(), rest.end(), [](const QFileInfo &f) { return f.isFile() && f.fileName().startsWith(QLatin1Char('.')); })) {
+            for (const QFileInfo &f : rest)
+                QFile::remove(f.absoluteFilePath());
+            dir.rmdir(dir.absolutePath());
+        }
+    }
+    return {};
+}
+
+QVariantMap WalletManager::recoveryTarget(const QString &rawPath) const
+{
+    const QString path = walletBase(rawPath);
+    const QFileInfo fi(path);
+    QString address;
+    QFile f(path + QStringLiteral(".address.txt"));
+    if (f.open(QIODevice::ReadOnly | QIODevice::Text))
+        address = QString::fromUtf8(f.readLine(256)).trimmed();
+    const bool inPlace = isOwnLayout(path);
+    return {{"dir", inPlace ? QFileInfo(fi.absolutePath()).absolutePath() : QString()},
+            {"name", fi.fileName()},
+            {"address", address},
+            {"inPlace", inPlace}};
+}
+
+QString WalletManager::setAsideWallet(const QString &rawPath)
+{
+    if (m_busy || m_closing > 0)
+        return tr("Wait for the wallet to finish closing, then try again.");
+    if (!m_setAside.isEmpty())
+        return tr("Another recovery is still in progress.");
+    const QString path = walletBase(rawPath);
+    if (m_wallet && QFileInfo(m_wallet->path()).absoluteFilePath() == path)
+        closeWallet();
+    if (!QFileInfo::exists(path + QStringLiteral(".keys")))
+        return tr("No wallet found at %1").arg(prettyPath(path));
+    // The address core wrote next to the wallet: the restore is checked against it.
+    m_setAsideAddress = recoveryTarget(path).value(QStringLiteral("address")).toString();
+    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
+    for (const QString &f : walletFiles(path)) {
+        const QString to = f + QStringLiteral(".forgotten-") + stamp;
+        if (!QFile::rename(f, to)) {
+            putBackWallet();
+            return tr("Could not move %1 aside").arg(QFileInfo(f).fileName());
+        }
+        m_setAside << qMakePair(f, to);
+    }
+    return {};
+}
+
+QString WalletManager::putBackWallet()
+{
+    QStringList failed;
+    for (const auto &p : std::as_const(m_setAside)) {
+        if (QFileInfo::exists(p.first))
+            QFile::remove(p.first);  // a partial file from the failed restore
+        if (!QFile::rename(p.second, p.first))
+            failed << QFileInfo(p.second).fileName();
+    }
+    m_setAside.clear();
+    return failed.isEmpty() ? QString() : tr("Could not put back %1").arg(failed.join(QStringLiteral(", ")));
+}
+
+QString WalletManager::discardSetAside()
+{
+    QStringList failed;
+    for (const auto &p : std::as_const(m_setAside)) {
+        QFile f(p.second);
+        if (!f.moveToTrash())
+            failed << QFileInfo(p.second).fileName();
+    }
+    m_setAside.clear();
+    return failed.isEmpty() ? QString() : tr("Kept %1 (no trash available)").arg(failed.join(QStringLiteral(", ")));
 }
 
 QString WalletManager::urlToLocalFile(const QUrl &url) const { return url.isLocalFile() ? url.toLocalFile() : url.toString(); }

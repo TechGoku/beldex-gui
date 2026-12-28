@@ -43,11 +43,16 @@ Rectangle {
         anchors.topMargin: 18
         spacing: 8
 
+        // One line in every tile, shrinking a little in narrow tiles, so the values of a row stay level.
         Caption {
             text: root.label
             color: Theme.textDim
             font.pixelSize: 11
             font.bold: true
+            wrapMode: Text.NoWrap
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: 8
+            elide: Text.ElideRight
             Layout.fillWidth: true
         }
         RowLayout {

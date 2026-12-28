@@ -230,10 +230,25 @@ tokens and be able to mint. Point it at the node with `BELDEX_GUI_TOUR_NODE` (de
 mining) and set `XDG_CONFIG_HOME`/`XDG_DATA_HOME` to a scratch folder, since it changes the testnet node setting.
 
 Other real-build checks: `BELDEX_GUI_TOUR=midscan` (seed, subaddress and close during a scan, then resume),
-`BELDEX_GUI_TOUR=resume` (restored wallet closed before its first scan; rescan from height).
+`BELDEX_GUI_TOUR=resume` (restored wallet closed before its first scan; rescan from height),
+`BELDEX_GUI_TOUR=security` (password policy, lock screen, private files, quick unlock) and `BELDEX_GUI_TOUR=recover`
+("forgot password" recovery and wallet delete). Set `XDG_CONFIG_HOME`/`XDG_DATA_HOME` to a scratch folder for these.
+
+Layout review: in a demo build, `BELDEX_GUI_TOUR=ui` captures every screen and dialog, each page scrolled from top to
+bottom. Run it at the minimum window size and at larger ones, in both themes, for example
+`BELDEX_GUI_TOUR_SIZE=1040x700 … --theme=light`. Offscreen rendering uses Qt's software renderer, which has no blur or
+shadows (the app falls back to a plain tint). Add `QT_QUICK_BACKEND=rhi QSG_RHI_BACKEND=opengl` to render with the GPU
+and see the frosted backdrops and shadows. The tour also measures the mouse-wheel glide and logs any UI stall over 300 ms.
+
+`BELDEX_GUI_TRACE_JOBS=1` logs every wallet job that holds the wallet's worker thread for more than half a second, and
+`=2` also logs each job as it starts. Use it when the UI waits on the wallet.
 
 To watch a full restore sync (restore from seed at height 0, poll until Synced), run
 `BELDEX_GUI_TOUR=restore BELDEX_GUI_TOUR_MINUTES=60` with the real build. Set `BELDEX_GUI_LOG_LEVEL=1` (0–4) for more core logging.
+
+On a GNOME Wayland session the app runs on X11 (XWayland), so GNOME draws its normal title bar with your button layout,
+snapping and window menu; GNOME gives native Wayland apps no title bar. Set `BELDEX_GUI_WAYLAND=1` (or
+`QT_QPA_PLATFORM`) to run on Wayland anyway. The title bar follows the app's light or dark theme on GNOME and on Windows.
 
 Beldex core writes its log to `~/.local/share/Beldex/beldex-gui/beldex-wallet-gui.log` (shown under Settings › About),
 not to the terminal.

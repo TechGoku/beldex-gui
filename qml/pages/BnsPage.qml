@@ -4,6 +4,7 @@ import BeldexGui
 
 BdxPage {
     id: page
+    wideAt: 1060   // two columns need this much room
     readonly property var w: WalletManager.wallet
     property string years: "1y"
     property var editing: null       // record being updated, or null for a new purchase
@@ -30,9 +31,11 @@ BdxPage {
                  bchat: bchat.text, wallet: walletAddr.text, belnet: belnet.text, eth: eth.text }
     }
 
-    RowLayout {
+    GridLayout {
         Layout.fillWidth: true
-        spacing: 22
+        columns: page.wide ? 2 : 1   // one column in narrow windows
+        columnSpacing: 22
+        rowSpacing: 22
 
         Panel {
             title: "Your names"
@@ -62,15 +65,23 @@ BdxPage {
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 12
-                            Mono { text: rec.modelData.name; color: Theme.green; font.pixelSize: 16; font.bold: true }
                             Mono {
-                                text: "expires ≈ " + App.heightToDate(rec.modelData.expirationHeight) + "  (block " + App.fmtHeight(rec.modelData.expirationHeight) + ")"
-                                color: Theme.textDim
-                                font.pixelSize: 11
+                                text: rec.modelData.name
+                                color: Theme.green
+                                font.pixelSize: 16
+                                font.bold: true
+                                elide: Text.ElideRight
                                 Layout.fillWidth: true
                             }
                             BdxButton { compact: true; text: "Update"; onClicked: page.startUpdate(rec.modelData) }
                             BdxButton { compact: true; text: "Renew 1y"; variant: "accent"; onClicked: page.w.renewBns(rec.modelData.name, "1y") }
+                        }
+                        Mono {
+                            text: "Expires ≈ " + App.heightToDate(rec.modelData.expirationHeight) + "  ·  block " + App.fmtHeight(rec.modelData.expirationHeight)
+                            color: Theme.textDim
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
                         }
                         KeyValue { key: "BChat ID"; keyWidth: 110; value: rec.modelData.bchat; visible: rec.modelData.bchat.length > 0 }
                         KeyValue { key: "Wallet"; keyWidth: 110; value: rec.modelData.wallet; visible: rec.modelData.wallet.length > 0 }
@@ -90,7 +101,8 @@ BdxPage {
 
         Panel {
             title: page.editing ? "Update " + page.editing.name : "Register a name"
-            Layout.preferredWidth: 440
+            Layout.preferredWidth: page.wide ? 440 : -1
+            Layout.fillWidth: !page.wide
             Layout.alignment: Qt.AlignTop
             headerExtra: BdxButton { compact: true; text: "Cancel"; visible: page.editing !== null; onClicked: page.clearForm() }
 

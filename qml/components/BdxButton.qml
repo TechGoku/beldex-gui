@@ -20,6 +20,9 @@ Button {
     rightPadding: compact ? 12 : 26
     hoverEnabled: true
     focusPolicy: Qt.StrongFocus
+    // Gives a little under the pointer and springs back: the press is felt before anything happens.
+    scale: down ? 0.97 : 1
+    Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Theme.easeOut } }
 
     contentItem: Text {
         text: control.text
@@ -33,6 +36,7 @@ Button {
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
         renderType: Text.NativeRendering
+        Behavior on color { ColorAnimation { duration: Theme.durFast } }
     }
 
     background: Rectangle {
@@ -44,6 +48,17 @@ Button {
         border.color: control.variant === "accent" ? (control.enabled ? Theme.green : Theme.borderStrong)
                     : control.variant === "danger" ? (control.enabled ? Theme.red : Theme.borderStrong)
                     : control.visualFocus ? Theme.green : Theme.borderStrong
-        Behavior on color { ColorAnimation { duration: 90 } }
+        Behavior on color { ColorAnimation { duration: Theme.durFast } }
+        Behavior on border.color { ColorAnimation { duration: Theme.durFast } }
+        // Keyboard focus (Tab): a ring just outside the button, never shown for mouse clicks.
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: -3
+            color: "transparent"
+            border.width: 2
+            border.color: Theme.green
+            opacity: control.visualFocus ? 0.9 : 0
+            Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
+        }
     }
 }

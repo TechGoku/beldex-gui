@@ -8,6 +8,33 @@ BdxDialog {
     property var tx: null
     property bool committing: false
     readonly property bool bdx: !tx || tx.unit === "BDX"
+    // Settings › Security › "Approve every transaction": the password, or the OS check where quick unlock is on.
+    readonly property bool needsApproval: Security.txApproval
+    // Fingerprint / Windows Hello / Touch ID by default (Settings › Security), the password always.
+    readonly property bool quick: Security.biometricConfirm
+    property string approvalError: ""
+    property string bioMessage: ""
+
+    // Send: approve first when asked to (WalletManager refuses to broadcast without an approval in that case).
+    function confirm() {
+        if (!tx || committing) return
+        approvalError = ""
+        if (!needsApproval) { commit(); return }
+        if (approvePw.text.length > 0) {
+            Security.cancelBiometric()   // the password was typed instead
+            const p = approvePw.text
+            approvePw.text = ""
+            Security.approveWithPassword(p)
+        } else if (quick) {
+            Security.approveWithBiometric()
+        } else {
+            approvalError = "Enter the wallet password"
+        }
+    }
+    function commit() {
+        committing = true
+        WalletManager.wallet.commitTransaction(tx)
+    }
 
     title: !tx ? "" : {
         "transfer": "Confirm transaction", "sweep": "Confirm sweep", "stake": "Confirm stake",
@@ -17,9 +44,19 @@ BdxDialog {
         "token-burn": "Confirm burn", "token-update": "Confirm token update"
     }[tx.kind] || "Confirm"
 
-    function show(t) { tx = t; committing = false; open() }
+    function show(t) { tx = t; committing = false; approvalError = ""; bioMessage = ""; approvePw.text = ""; open() }
 
+    // The OS check starts by itself: touch the reader, or type the password and press Send.
+    onOpened: {
+        if (!needsApproval) return
+        approvePw.field.forceActiveFocus()
+        // fprintd starts by itself; Windows Hello / Touch ID show their own prompt, so they start on Send.
+        if (quick && !Security.biometricModal) Security.approveWithBiometric()
+    }
     onClosed: {
+        approvePw.text = ""
+        Security.cancelBiometric()
+        Security.clearApproval()
         if (tx && !committing && WalletManager.wallet)
             WalletManager.wallet.discardTransaction(tx)
         tx = null
@@ -59,6 +96,41 @@ BdxDialog {
         Layout.topMargin: 4
     }
 
+    // --- approval ------------------------------------------------------------------------------------------------
+    ColumnLayout {
+        visible: root.needsApproval
+        spacing: 10
+        Layout.fillWidth: true
+        Layout.topMargin: 6
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+        BdxTextField {
+            id: approvePw
+            label: root.quick ? "Approve with your password or " + Security.biometricName.toLowerCase() : "Approve with your wallet password"
+            echoMode: TextInput.Password
+            enabled: !root.committing && !Security.checking
+            error: root.approvalError
+            onAccepted: root.confirm()
+        }
+        RowLayout {
+            visible: root.quick
+            spacing: 12
+            Layout.fillWidth: true
+            BdxButton {
+                text: Security.biometricBusy ? "Waiting for " + Security.biometricName.toLowerCase() + "…" : "Use " + Security.biometricName
+                variant: "accent"
+                enabled: !root.committing && !Security.biometricBusy && !Security.checking
+                onClicked: { root.approvalError = ""; root.bioMessage = ""; Security.approveWithBiometric() }
+            }
+            Mono {
+                text: Security.biometricBusy ? Security.biometricPrompt + ", or type your password" : root.bioMessage
+                color: Theme.textDim
+                font.pixelSize: 11
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+        }
+    }
+
     footer: [
         Mono {
             text: WalletManager.wallet && WalletManager.wallet.busy ? WalletManager.wallet.busyText : ""
@@ -75,16 +147,27 @@ BdxDialog {
                 "token-mint": "Mint", "token-burn": "Burn", "token-update": "Update"
             }[root.tx.kind] || "Send")
             variant: "primary"
-            enabled: !root.committing
-            onClicked: {
-                root.committing = true
-                WalletManager.wallet.commitTransaction(root.tx)
-            }
+            // With a typed password Send works while the fingerprint check waits; without one it starts that check.
+            enabled: !root.committing && !Security.checking
+                     && (!root.needsApproval || approvePw.text.length > 0 || (root.quick && !Security.biometricBusy))
+            onClicked: root.confirm()
         }
     ]
 
     Connections {
+        target: Security
+        function onApprovalGranted() { if (root.opened && root.tx && !root.committing) root.commit() }
+        function onApprovalFailed(message) { if (root.opened) root.approvalError = message }
+        function onBiometricFailed(message) { if (root.opened) root.bioMessage = message + " · try again or use the password" }
+    }
+
+    Connections {
         target: WalletManager.wallet
+        function onTransactionApprovalMissing() {
+            if (!root.opened) return
+            root.committing = false
+            root.approvalError = "The approval lapsed. Approve again."
+        }
         function onTransactionCommitted(success, message, txids) {
             if (!root.opened)
                 return

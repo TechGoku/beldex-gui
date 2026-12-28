@@ -26,6 +26,7 @@ Rectangle {
         spacing: 0
 
         RowLayout {
+            id: header
             visible: root.title.length > 0
             Layout.fillWidth: true
             Layout.leftMargin: Theme.pad
@@ -34,6 +35,7 @@ Rectangle {
             Layout.bottomMargin: 14
             spacing: 12
             Text {
+                id: titleText
                 text: root.title
                 color: Theme.text
                 font.family: Theme.display
@@ -44,9 +46,12 @@ Rectangle {
                 Layout.fillWidth: true
                 elide: Text.ElideRight
             }
+            // The note is the first thing to go when the header is narrow, so the title is not cut short.
             Mono {
+                id: noteText
                 text: root.note
-                visible: text.length > 0
+                visible: text.length > 0 && header.width >= titleText.implicitWidth + implicitWidth + extra.implicitWidth + 24
+                elide: Text.ElideRight
                 color: Theme.textFaint
                 font.pixelSize: 11
             }

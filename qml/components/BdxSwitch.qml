@@ -9,6 +9,7 @@ AbstractButton {
     property string description: ""
     checkable: true
     hoverEnabled: true
+    focusPolicy: Qt.StrongFocus
     implicitHeight: row.implicitHeight
     implicitWidth: row.implicitWidth
 
@@ -18,14 +19,23 @@ AbstractButton {
         Rectangle {
             implicitWidth: 38
             implicitHeight: 20
-            color: control.checked ? Theme.greenDim : "transparent"
-            border.color: control.checked ? Theme.green : Theme.borderStrong
+            Layout.alignment: Qt.AlignTop
+            Layout.topMargin: 1
+            color: control.checked ? Theme.greenDim : control.hovered ? Theme.hover : "transparent"
+            border.color: control.visualFocus ? Theme.green : control.checked ? Theme.green : Theme.borderStrong
+            border.width: control.visualFocus ? 2 : 1
+            Behavior on color { ColorAnimation { duration: Theme.durMed } }
+            Behavior on border.color { ColorAnimation { duration: Theme.durMed } }
+            // The knob stretches while pressed and slides across on a decelerating curve.
             Rectangle {
-                width: 12; height: 12
+                width: control.pressed ? 16 : 12
+                height: 12
                 y: 4
                 x: control.checked ? parent.width - width - 4 : 4
                 color: control.checked ? Theme.green : Theme.textFaint
-                Behavior on x { NumberAnimation { duration: 120 } }
+                Behavior on x { NumberAnimation { duration: Theme.durMed; easing.type: Theme.easeOut } }
+                Behavior on width { NumberAnimation { duration: Theme.durFast; easing.type: Theme.easeOut } }
+                Behavior on color { ColorAnimation { duration: Theme.durMed } }
             }
         }
         ColumnLayout {
@@ -34,6 +44,7 @@ AbstractButton {
             Text {
                 text: control.text
                 color: control.checked ? Theme.text : Theme.textDim
+                Behavior on color { ColorAnimation { duration: Theme.durMed } }
                 font.family: Theme.display
                 font.pixelSize: 10
                 font.letterSpacing: 1.8

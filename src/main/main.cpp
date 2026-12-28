@@ -7,17 +7,26 @@
 #include <thread>
 #include "libwalletqt/WalletManager.h"
 #include "qt/QRCodeImageProvider.h"
+#include "security/Hardening.h"
+#include "security/Security.h"
 #include "ScreenshotTour.h"
+#include "WindowChrome.h"
 
+#include <QFileInfo>
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QSettings>
 
 int main(int argc, char *argv[])
 {
+    // Before anything is written or loaded: private files, no core dumps, no debugger attach, safe DLL search.
+    bdx::hardening::hardenProcess();
+    // GNOME on Wayland: run on X11 so GNOME draws the title bar (Wayland apps get none there).
+    bdx::chrome::choosePlatform();
     QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
     QGuiApplication app(argc, argv);
     QGuiApplication::setOrganizationName(QStringLiteral("Beldex"));
@@ -38,6 +47,15 @@ int main(int argc, char *argv[])
     // Create the singleton before QML so it outlives the engine's object tree.
     WalletManager manager(nullptr);
     DaemonManager daemonManager(nullptr);
+    Security security(nullptr);
+
+    // Files earlier versions (or core, before the umask above) left readable by other users of the machine.
+    for (const QString &f : {manager.logPath(), QSettings().fileName()}) {
+        if (f.isEmpty())
+            continue;
+        bdx::hardening::restrictToOwner(f);
+        bdx::hardening::restrictToOwner(QFileInfo(f).absolutePath());
+    }
 
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("qrcode"), new QRCodeImageProvider);

@@ -4,6 +4,7 @@ import BeldexGui
 
 BdxPage {
     id: page
+    wideAt: 1060   // two columns need this much room
     readonly property var w: WalletManager.wallet
 
     title: "Master nodes"
@@ -18,9 +19,11 @@ BdxPage {
         StatTile { label: "Available to stake"; value: App.money(page.w.unlockedBalance); unit: "BDX"; sub: "unlocked balance" }
     }
 
-    RowLayout {
+    GridLayout {
         Layout.fillWidth: true
-        spacing: 22
+        columns: page.wide ? 2 : 1   // one column in narrow windows
+        columnSpacing: 22
+        rowSpacing: 22
 
         Panel {
             title: "Your stakes"
@@ -38,7 +41,7 @@ BdxPage {
                     anchors.leftMargin: Theme.pad
                     anchors.rightMargin: Theme.pad
                     spacing: 12
-                    Mono { text: "Master node public key"; Layout.fillWidth: true }
+                    Mono { text: "Master node"; Layout.fillWidth: true; elide: Text.ElideRight }
                     Mono { text: "Stake (BDX)"; Layout.preferredWidth: 120; horizontalAlignment: Text.AlignRight }
                     Mono { text: "Status"; Layout.preferredWidth: 130 }
                     Item { Layout.preferredWidth: 120 }
@@ -105,7 +108,8 @@ BdxPage {
 
         Panel {
             title: "Stake to a master node"
-            Layout.preferredWidth: 420
+            Layout.preferredWidth: page.wide ? 420 : -1
+            Layout.fillWidth: !page.wide
             Layout.alignment: Qt.AlignTop
 
             BdxTextField {

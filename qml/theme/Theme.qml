@@ -62,6 +62,18 @@ QtObject {
     readonly property real labelSpacing: 2.4   // letter-spacing of Michroma labels
     readonly property real headingSpacing: 2.6
 
+    // motion: one set of timings and curves for the whole app, so everything moves alike. Decelerating curves only (things
+    // arrive quickly and settle), nothing linear, nothing longer than a third of a second. reduceMotion (Settings ›
+    // Appearance) turns every animation into an instant change.
+    property bool reduceMotion: false
+    readonly property int durFast: reduceMotion ? 0 : 120      // hover, press, colour
+    readonly property int durMed: reduceMotion ? 0 : 220       // dialogs, menus, pages, switches
+    readonly property int durSlow: reduceMotion ? 0 : 320      // larger moves: indicators, theme change
+    readonly property int easeOut: Easing.OutCubic
+    readonly property int easeIn: Easing.InCubic
+    // soft shadow under floating layers (dialogs, menus, toasts)
+    readonly property color shadow: light ? Qt.rgba(0.06, 0.09, 0.07, 0.18) : Qt.rgba(0, 0, 0, 0.55)
+
     // layout
     readonly property int gutter: 24
     readonly property int pad: 18

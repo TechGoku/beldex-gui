@@ -28,14 +28,17 @@ BdxPage {
         }
     ]
 
-    RowLayout {
+    GridLayout {
         Layout.fillWidth: true
-        spacing: 22
+        columns: page.wide ? 2 : 1   // one column in narrow windows
+        columnSpacing: 22
+        rowSpacing: 22
 
         Panel {
             title: page.current.index === 0 ? "Primary address" : "Subaddress #" + page.current.index
             note: page.current.label
-            Layout.preferredWidth: 420
+            Layout.preferredWidth: page.wide ? 420 : -1
+            Layout.fillWidth: !page.wide
             Layout.alignment: Qt.AlignTop
 
             Rectangle {
