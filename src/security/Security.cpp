@@ -19,6 +19,7 @@
 
 #include <cmath>
 #include <utility>
+#include <vector>
 
 #if defined(Q_OS_WIN)
 #include <QAbstractNativeEventFilter>
@@ -414,13 +415,16 @@ bool Security::quickUnlockEnabled(const QString &walletPath) const
     return st.value(QString::fromLatin1(kQuickUnlockGroup) + QLatin1Char('/') + walletKey(walletPath).mid(16), false).toBool();
 }
 
-void Security::enableQuickUnlock(const QString &walletPath, const QString &password)
+void Security::enableQuickUnlock(const QString &walletPath, const QString &password, bool background)
 {
     if (!m_bioAvailable) {
         emit quickUnlockChanged(walletPath, false, tr("Not available on this system"));
         return;
     }
-    beginCheck();
+    // In the background (after an ordinary opening) a keyring waiting for its own password must not hold up unlocking or
+    // approving, which wait while `checking`.
+    if (!background)
+        beginCheck();
     const QString key = walletKey(walletPath);
     const QString label = tr("Beldex Wallet: %1").arg(QFileInfo(walletPath).fileName());
     auto pw = std::make_shared<QString>(password);
@@ -437,8 +441,11 @@ void Security::enableQuickUnlock(const QString &walletPath, const QString &passw
                    bdx::secure::wipe(*pw);
                    return r;
                },
-               [this, walletPath, key](int r) {
-                   endCheck();
+               [this, walletPath, key, background](int r) {
+                   if (!background)
+                       endCheck();
+                   if (r == 0)
+                       setQuickUnlockDeclined(walletPath, false);
                    if (r == 0)
                        QSettings().setValue(QString::fromLatin1(kQuickUnlockGroup) + QLatin1Char('/') + key.mid(16), true);
                    emit quickUnlockChanged(walletPath, r == 0,
@@ -447,8 +454,57 @@ void Security::enableQuickUnlock(const QString &walletPath, const QString &passw
                });
 }
 
+static QString declinedKey(const QString &key) { return QStringLiteral("security/quickUnlockDeclined/") + key.mid(16); }
+
+bool Security::quickUnlockDeclined(const QString &walletPath) const
+{
+    return QSettings().value(declinedKey(walletKey(walletPath)), false).toBool();
+}
+
+void Security::setQuickUnlockDeclined(const QString &walletPath, bool declined)
+{
+    if (declined)
+        QSettings().setValue(declinedKey(walletKey(walletPath)), true);
+    else
+        QSettings().remove(declinedKey(walletKey(walletPath)));
+}
+
+void Security::openAndRemember(const QString &walletPath, const QString &password, int netType)
+{
+    auto *wm = WalletManager::instance();
+    auto pw = std::make_shared<QString>(password);
+    auto conns = std::make_shared<std::vector<QMetaObject::Connection>>();
+    auto done = [conns, pw] {
+        for (const auto &c : *conns)
+            disconnect(c);
+        bdx::secure::wipe(*pw);
+    };
+    conns->push_back(connect(wm, &WalletManager::walletOpened, this, [this, wm, walletPath, pw, done] {
+        const QString opened = wm->wallet() ? wm->wallet()->path() : QString();
+        // Only the wallet asked for, and only with a password: without one there is nothing to protect or to remember.
+        if (!pw->isEmpty() && QFileInfo(opened).absoluteFilePath() == QFileInfo(walletPath).absoluteFilePath()) {
+            auto told = std::make_shared<QMetaObject::Connection>();
+            *told = connect(this, &Security::quickUnlockChanged, this, [this, told, walletPath](const QString &path, bool on, const QString &message) {
+                if (path != walletPath)
+                    return;
+                disconnect(*told);
+                emit quickUnlockRemembered(on, message);
+            });
+            enableQuickUnlock(walletPath, *pw, true);
+        }
+        done();
+    }));
+    conns->push_back(connect(wm, &WalletManager::walletError, this, [done](const QString &) { done(); }));
+    conns->push_back(connect(wm, &WalletManager::switchFailed, this, [done](const QString &) { done(); }));
+    if (wm->walletOpen())
+        wm->switchWallet(walletPath, password, netType);
+    else
+        wm->openWallet(walletPath, password, netType);
+}
+
 void Security::disableQuickUnlock(const QString &walletPath)
 {
+    setQuickUnlockDeclined(walletPath, true);   // turned off by hand: don't tick it again
     const QString key = walletKey(walletPath);
     async<bool>(&m_pool, this, [key] { return bdx::secure::remove(key); },
                 [this, walletPath, key](bool removed) {
@@ -462,15 +518,19 @@ void Security::disableQuickUnlock(const QString &walletPath)
 
 void Security::quickUnlock(const QString &walletPath, const QString &purpose, int netType)
 {
-    if (!quickUnlockEnabled(walletPath) || m_bio->running())
+    if (!quickUnlockEnabled(walletPath) || m_bio->running() || m_screenSaverActive)
         return;
+    m_bioCancelling = false;
     m_bioPrompt.clear();
     // One-shot connection for this request.
     auto conn = std::make_shared<QMetaObject::Connection>();
     *conn = connect(m_bio, &BiometricAuth::finished, this, [this, conn, walletPath, purpose, netType](bool ok, const QString &msg) {
         disconnect(*conn);
+        const bool cancelled = std::exchange(m_bioCancelling, false);
         m_bioPrompt.clear();
         emit biometricStateChanged();
+        if (cancelled)
+            return;   // the password was typed instead, or the dialog closed
         if (!ok) {
             emit quickUnlockFailed(msg);
             return;
@@ -481,6 +541,7 @@ void Security::quickUnlock(const QString &walletPath, const QString &purpose, in
             QString password;
         };
         const QString key = walletKey(walletPath);
+        const quint64 gen = m_quickGeneration;
         async<Got>(&m_pool, this,
                    [walletPath, key] {
                        Got g;
@@ -499,8 +560,12 @@ void Security::quickUnlock(const QString &walletPath, const QString &purpose, in
                        }
                        return g;
                    },
-                   [this, walletPath, purpose, netType, key](Got g) {
+                   [this, walletPath, purpose, netType, key, gen](Got g) {
                        endCheck();
+                       if (gen != m_quickGeneration) {   // cancelled, or the wallet locked, since the touch
+                           bdx::secure::wipe(g.password);
+                           return;
+                       }
                        if (g.state == 3) {
                            emit quickUnlockFailed(tr("The system keyring is locked. Unlock it, or use the password"));
                            return;
@@ -713,6 +778,7 @@ void Security::disableTxApproval(const QString &password)
 
 void Security::cancelBiometric()
 {
+    ++m_quickGeneration;
     if (m_bio->running()) {
         m_bioCancelling = true;
         m_bio->cancel();

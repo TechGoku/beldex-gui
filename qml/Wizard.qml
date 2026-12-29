@@ -565,12 +565,25 @@ Item {
         dialogWidth: 480
         property int quickRev: 0   // re-evaluates quickUnlockEnabled() after it changes
         readonly property bool quick: Security.biometricAvailable && quickRev >= 0 && Security.quickUnlockEnabled(wiz.openPath)
-        onOpened: { openPw.text = ""; openPw.error = ""; quickMsg.text = ""; openPw.field.forceActiveFocus() }
+        // On by default: the first password opening sets it up for the next ones, unless this is unticked.
+        readonly property bool offer: Security.biometricAvailable && !quick
+        function openWith(p) {
+            if (offer && remember.checked && p.length > 0) Security.openAndRemember(wiz.openPath, p, wiz.net)
+            else WalletManager.openWallet(wiz.openPath, p, wiz.net)
+            close()
+        }
+        function askFinger() { quickMsg.text = ""; Security.quickUnlock(wiz.openPath, "open", wiz.net) }
+        onOpened: {
+            openPw.text = ""; openPw.error = ""; quickMsg.text = ""
+            remember.checked = !Security.quickUnlockDeclined(wiz.openPath)
+            openPw.field.forceActiveFocus()
+            if (quick && !Security.biometricModal) askFinger()   // starts by itself, like on the lock screen
+        }
         onClosed: { openPw.text = ""; Security.cancelBiometric() }
         Mono { text: WalletManager.prettyPath(wiz.openPath); color: Theme.green; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
         BdxTextField {
             id: openPw
-            label: "Password"
+            label: openDialog.quick ? "Password, or " + Security.biometricName.toLowerCase() : "Password"
             echoMode: TextInput.Password
             onAccepted: openBtn.clicked()
         }
@@ -579,10 +592,10 @@ Item {
             spacing: 12
             Layout.fillWidth: true
             BdxButton {
-                text: Security.biometricBusy ? "Waiting…" : "Use " + Security.biometricName
+                text: Security.biometricBusy ? "Waiting for " + Security.biometricName.toLowerCase() + "…" : "Use " + Security.biometricName
                 variant: "accent"
                 enabled: !Security.biometricBusy && !WalletManager.busy
-                onClicked: { quickMsg.text = ""; Security.quickUnlock(wiz.openPath, "open", wiz.net) }
+                onClicked: openDialog.askFinger()
             }
             Mono {
                 id: quickMsg
@@ -592,6 +605,22 @@ Item {
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
             }
+        }
+        BdxSwitch {
+            id: remember
+            visible: openDialog.offer
+            text: "Use " + Security.biometricName.toLowerCase() + " next time"
+            description: "Opens this wallet with " + Security.biometricName.toLowerCase() + " instead of the password, which is then kept in the system keyring. You can turn this off in Settings."
+            Layout.fillWidth: true
+            onToggled: Security.setQuickUnlockDeclined(wiz.openPath, !checked)
+        }
+        Mono {
+            visible: Security.capabilitiesKnown && Security.biometricPresent && !Security.secureStoreAvailable
+            text: "Opening with " + Security.biometricName.toLowerCase() + " needs a system keyring, and none was found."
+            color: Theme.textFaint
+            font.pixelSize: 11
+            wrapMode: Text.WordWrap
+            Layout.fillWidth: true
         }
         Connections {
             target: Security
@@ -612,7 +641,7 @@ Item {
                 text: WalletManager.busy ? "Opening…" : "Open"
                 variant: "primary"
                 enabled: !WalletManager.busy
-                onClicked: { const p = openPw.text; openPw.text = ""; WalletManager.openWallet(wiz.openPath, p, wiz.net); openDialog.close() }
+                onClicked: { const p = openPw.text; openPw.text = ""; openDialog.openWith(p) }
             }
         ]
     }
@@ -666,6 +695,7 @@ Item {
             const e = WalletManager.deleteWallet(path, permanent)
             if (e.length > 0) { error = e; trashFailed = !permanent; return }
             Security.disableQuickUnlock(path)
+            Security.setQuickUnlockDeclined(path, false)   // a new wallet of this name starts afresh
             if (App.settings.lastWalletPath === path) App.settings.lastWalletPath = ""
             App.toast(permanent ? "Deleted " + name : "Moved " + name + " to the trash", "ok")
             close()

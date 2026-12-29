@@ -394,7 +394,7 @@ ColumnLayout {
         readonly property bool quick: Security.biometricAvailable && quickRev >= 0 && !!target.path && Security.quickUnlockEnabled(target.path)
         title: "Switch to " + (target.name || "")
         dialogWidth: 480
-        function openFor(t) { target = t; error = ""; checking = false; switchPw.text = ""; open() }
+        function openFor(t) { target = t; error = ""; checking = false; switchPw.text = ""; rememberSwitch.checked = !Security.quickUnlockDeclined(t.path); open() }
         function submit() {
             if (checking) return
             if (switchPw.text.length === 0) {
@@ -406,7 +406,9 @@ ColumnLayout {
             checking = true
             const p = switchPw.text
             switchPw.text = ""
-            WalletManager.switchWallet(target.path, p, target.net >= 0 ? target.net : shell.wallet.netType)
+            const net = target.net >= 0 ? target.net : shell.wallet.netType
+            if (Security.biometricAvailable && !quick && rememberSwitch.checked) Security.openAndRemember(target.path, p, net)
+            else WalletManager.switchWallet(target.path, p, net)
         }
         onOpened: {
             switchPw.field.forceActiveFocus()
@@ -448,6 +450,14 @@ ColumnLayout {
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
             }
+        }
+        BdxSwitch {
+            id: rememberSwitch
+            visible: Security.biometricAvailable && !switchDialog.quick
+            text: "Use " + Security.biometricName.toLowerCase() + " next time"
+            description: "Keeps this wallet's password in the system keyring and asks for " + Security.biometricName.toLowerCase() + " instead."
+            Layout.fillWidth: true
+            onToggled: Security.setQuickUnlockDeclined(switchDialog.target.path, !checked)
         }
         Connections {
             target: WalletManager

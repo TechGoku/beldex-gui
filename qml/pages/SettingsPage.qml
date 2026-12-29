@@ -26,6 +26,7 @@ BdxPage {
         function onLockedChanged() { if (Security.locked) page.hideSecrets() }
         function onQuickUnlockChanged(path, enabled, message) {
             page.quickRev++
+            if (!page.visible) return
             if (message.length) App.toast(message, "error")
             else if (page.w && path === page.w.path) App.toast(enabled ? "This wallet now opens with " + Security.biometricName.toLowerCase() : "Opening with " + Security.biometricName.toLowerCase() + " is off", "ok")
         }

@@ -1178,6 +1178,66 @@ public:
         next();
     }
 
+    // BELDEX_GUI_TOUR=finger (needs a reader with an enrolled finger, real or stand-in, and a keyring): opening with the
+    // password sets the fingerprint up by default; after that it opens and unlocks the wallet; saying no is remembered.
+    void startFinger()
+    {
+        const QString dir = tourWalletDir();
+        const QString pw = QStringLiteral("violet-orbit-lantern-42");
+        const QString path = m_mgr.walletPath(dir, QStringLiteral("f"));
+        auto *sec = Security::instance();
+        auto openDialog = [this, path] { jsWizard(QStringLiteral("openPath = '%1'").arg(path)); openNamed("openDialog"); };
+        step(1500, [this, dir, pw] { m_mgr.createWallet(dir, QStringLiteral("f"), pw, 0); });
+        step(2500, [this] { m_mgr.closeWallet(); });
+        step(2500, [this, sec, path, openDialog] {
+            check(sec->biometricAvailable(), "a reader and a keyring are there");
+            check(!sec->quickUnlockEnabled(path) && !sec->quickUnlockDeclined(path), "nothing set up yet");
+            openDialog();
+        });
+        step(900, [this, pw] { shot("finger-1-offer"); callNamed("openDialog", "openWith", pw); });
+        step(4000, [this, sec, path] {
+            check(m_mgr.walletOpen() && sec->quickUnlockEnabled(path), "opening with the password set the fingerprint up");
+            shot("finger-2-told");
+            m_mgr.closeWallet();
+        });
+        step(2500, [openDialog] { openDialog(); });
+        step(900, [this] { shot("finger-3-waiting"); });
+        step(4000, [this, sec] {
+            check(m_mgr.walletOpen(), "the fingerprint alone opened the wallet");
+            sec->lock();
+        });
+        step(4000, [this, sec] {
+            check(!sec->locked(), "and unlocked the lock screen");
+            sec->lock();
+        });
+        // Cut short, asked for again at once, cut short: the reader must be free afterwards.
+        step(350, [sec, pw] { sec->cancelBiometric(); sec->unlockWithBiometric(); });
+        step(700, [this, sec] {
+            check(sec->locked(), "a touch that ends a cancelled check does not confirm the next one");
+            sec->cancelBiometric();
+            sec->unlockWithBiometric();
+            sec->cancelBiometric();
+        });
+        step(100, [sec] { sec->unlockWithBiometric(); });
+        step(5000, [this, sec] { check(!sec->locked(), "the reader still works after checks were cut short"); });
+        step(100, [sec, path] { sec->disableQuickUnlock(path); });
+        step(1500, [this, sec, path] {
+            check(!sec->quickUnlockEnabled(path) && sec->quickUnlockDeclined(path), "turning it off is remembered");
+            m_mgr.closeWallet();
+        });
+        step(2500, [openDialog] { openDialog(); });
+        step(900, [this, pw] { shot("finger-4-declined"); callNamed("openDialog", "openWith", pw); });
+        step(4000, [this, sec, path] {
+            check(m_mgr.walletOpen() && !sec->quickUnlockEnabled(path), "and it is not set up again behind the user's back");
+            m_mgr.closeWallet();
+        });
+        step(1500, [this] {
+            qInfo("tour: %s (%d failure%s)", m_failures ? "FAILED" : "OK", m_failures, m_failures == 1 ? "" : "s");
+            QCoreApplication::exit(m_failures ? 1 : 0);
+        });
+        next();
+    }
+
     // BELDEX_GUI_TOUR=secrets: show the seed and keys (and copy them) again and again, during a scan and after.
     // Reported: showing the seed a second time crashed the app.
     void startSecrets()
@@ -2166,6 +2226,10 @@ public:
         }
         if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("mainnet-local")) {
             startLocalNode(0);
+            return;
+        }
+        if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("finger")) {
+            startFinger();
             return;
         }
         if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("values")) {

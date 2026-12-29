@@ -142,6 +142,10 @@ ApplicationWindow {
             networkDialog.close()
             setPasswordDialog.close()
         }
+        function onQuickUnlockRemembered(ok, message) {
+            toasts.show(ok ? "Next time, open this wallet with your " + Security.biometricName.toLowerCase()
+                           : "Opening with " + Security.biometricName.toLowerCase() + " was not set up: " + message, ok ? "ok" : "info")
+        }
         function onPasswordMissing() { if (!Security.locked) setPasswordDialog.open() }
         function onApprovalFailed(message) { if (!confirmDialog.opened) toasts.show(message, "error") }
     }

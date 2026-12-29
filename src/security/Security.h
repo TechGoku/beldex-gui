@@ -89,8 +89,14 @@ public:
 
     // --- quick unlock ---------------------------------------------------------------------------------------------
     Q_INVOKABLE bool quickUnlockEnabled(const QString &walletPath) const;
-    Q_INVOKABLE void enableQuickUnlock(const QString &walletPath, const QString &password);  // -> quickUnlockChanged
+    Q_INVOKABLE void enableQuickUnlock(const QString &walletPath, const QString &password, bool background = false);  // -> quickUnlockChanged
     Q_INVOKABLE void disableQuickUnlock(const QString &walletPath);                            // -> quickUnlockChanged
+    // On by default where the computer can do it: opening a wallet with its password offers to set it up for next time,
+    // already ticked, unless the user has said no for this wallet.
+    Q_INVOKABLE bool quickUnlockDeclined(const QString &walletPath) const;
+    Q_INVOKABLE void setQuickUnlockDeclined(const QString &walletPath, bool declined);
+    // Opens the wallet (or switches to it) and, once it has opened with this password, sets quick unlock up.
+    Q_INVOKABLE void openAndRemember(const QString &walletPath, const QString &password, int netType);
     // Confirms the user with the OS, then unlocks the lock screen ("unlock") or opens the wallet ("open").
     Q_INVOKABLE void quickUnlock(const QString &walletPath, const QString &purpose, int netType);
     Q_INVOKABLE void cancelBiometric();
@@ -134,6 +140,7 @@ signals:
     void passwordMissing();
     void quickUnlockChanged(const QString &walletPath, bool enabled, const QString &message);
     void quickUnlockFailed(const QString &message);
+    void quickUnlockRemembered(bool ok, const QString &message);   // after openAndRemember
     void txApprovalChanged();
     void approvalGranted();
     void approvalFailed(const QString &message);
@@ -162,6 +169,7 @@ private:
     // Password checks, apart from the store: a slow keyring, or its unlock prompt (up to two minutes), must not hold up
     // unlocking, approving a transaction or asking for a missing password.
     QThreadPool m_checkPool;
+    quint64 m_quickGeneration = 0;      // cancelled after the finger matched: the wallet is not opened any more
     quint64 m_approvalGeneration = 0;   // a check started for an earlier request grants nothing
     bool m_lockWhenOpened = false;      // the computer went to sleep while a wallet was opening
     QTimer m_idle;

@@ -21,14 +21,15 @@ namespace {
 constexpr auto kSvc = "net.reactivated.Fprint";
 constexpr auto kDevIface = "net.reactivated.Fprint.Device";
 constexpr int kTimeoutMs = 5000;
+constexpr int kAsyncTimeoutMs = 60000;   // nobody waits for these; giving up early would overlap the next call
 constexpr int kVerifyWindowMs = 30000;
 
-QDBusMessage fcall(const QString &path, const char *iface, const char *method, const QVariantList &args = {})
+QDBusMessage fcall(const QString &path, const char *iface, const char *method, const QVariantList &args = {}, int timeoutMs = kTimeoutMs)
 {
     QDBusMessage m = QDBusMessage::createMethodCall(QString::fromLatin1(kSvc), path, QString::fromLatin1(iface),
                                                     QString::fromLatin1(method));
     m.setArguments(args);
-    return QDBusConnection::systemBus().call(m, QDBus::Block, kTimeoutMs);
+    return QDBusConnection::systemBus().call(m, QDBus::Block, timeoutMs);
 }
 
 // The same call without waiting: the GUI thread never blocks on fprintd (claiming the reader can take half a second).
@@ -37,7 +38,7 @@ QDBusPendingCall acall(const QString &path, const char *iface, const char *metho
     QDBusMessage m = QDBusMessage::createMethodCall(QString::fromLatin1(kSvc), path, QString::fromLatin1(iface),
                                                     QString::fromLatin1(method));
     m.setArguments(args);
-    return QDBusConnection::systemBus().asyncCall(m, kTimeoutMs);
+    return QDBusConnection::systemBus().asyncCall(m, kAsyncTimeoutMs);
 }
 
 // Runs `then(reply)` when an async call answers, on the GUI thread.
@@ -73,8 +74,16 @@ QString describe(const QString &result)
 }  // namespace
 
 struct BiometricAuth::Impl {
+    enum Phase { Idle, Claiming, Verifying, Ending };   // of the calls to fprintd, whether or not anybody still waits
+    Phase phase = Idle;
+    int retries = 0;
+    quint64 listening = 0;   // the generation whose check VerifyStatus reports on
     QString device;
-    bool claimed = false;
+    void start(BiometricAuth *q);
+    void claimed(BiometricAuth *q, quint64 gen, const QDBusMessage &reply);
+    void stop(BiometricAuth *q);
+    void release(BiometricAuth *q);
+    void settled(BiometricAuth *q);
     quint64 generation = 0;   // replies from an attempt that was cancelled meanwhile are recognised and dropped
     FprintListener listener;
     QTimer timeout;
@@ -100,7 +109,8 @@ BiometricAuth::BiometricAuth(QObject *parent) : QObject(parent), d(new Impl)
     d->timeout.setSingleShot(true);
     connect(&d->timeout, &QTimer::timeout, this, [this] { finish(false, tr("Timed out")); });
     connect(&d->listener, &FprintListener::status, this, [this](const QString &result, bool done) {
-        if (!m_running)
+        // Only for the check it was made for: a touch that ends one just being cancelled must not confirm the next.
+        if (!m_running || d->phase == Impl::Ending || d->phase == Impl::Idle || d->listening != d->generation)
             return;
         if (result == QLatin1String("verify-match")) {
             finish(true, {});
@@ -114,7 +124,14 @@ BiometricAuth::BiometricAuth(QObject *parent) : QObject(parent), d(new Impl)
 
 BiometricAuth::~BiometricAuth()
 {
-    cancel();
+    m_running = false;
+    // Quitting in the middle of a check: end it properly, in order, or the reader stays taken. (Any other phase ends with
+    // the bus connection.)
+    if (d->phase == Impl::Verifying) {
+        const QDBusMessage stopped = fcall(d->device, kDevIface, "VerifyStop", {}, 1500);
+        if (!stopped.errorName().endsWith(QLatin1String("NoReply")) && !stopped.errorName().endsWith(QLatin1String("Timeout")))
+            fcall(d->device, kDevIface, "Release", {}, 1500);
+    }
     delete d;
 }
 
@@ -124,51 +141,108 @@ void BiometricAuth::verify(const QString &reason)
     if (m_running)
         return;
     m_running = true;
-    const quint64 gen = ++d->generation;
+    ++d->generation;
+    d->retries = 0;
     emit prompt(tr("Starting the fingerprint reader…"));
-    // GetDefaultDevice -> Claim -> VerifyStart, each answered asynchronously.
-    whenDone(this, acall(QStringLiteral("/net/reactivated/Fprint/Manager"), "net.reactivated.Fprint.Manager", "GetDefaultDevice"),
-             [this, gen](const QDBusMessage &r) {
-        if (gen != d->generation || !m_running)
-            return;
-        if (r.type() != QDBusMessage::ReplyMessage || r.arguments().isEmpty()) {
-            finish(false, tr("No fingerprint reader"));
+    if (d->phase == Impl::Idle)
+        d->start(this);
+    // else: the last check is still being ended; settled() starts this one.
+}
+
+// GetDefaultDevice -> Claim -> VerifyStart, and to end it VerifyStop -> Release: one call at a time, each after the answer
+// to the last. fprintd does not cope with overlapping calls: a Release sent while it was still stopping a check left the
+// reader claimed by nobody, refused to every program (the login screen too) until fprintd was restarted.
+void BiometricAuth::Impl::start(BiometricAuth *q)
+{
+    phase = Claiming;
+    const quint64 gen = generation;
+    whenDone(q, acall(QStringLiteral("/net/reactivated/Fprint/Manager"), "net.reactivated.Fprint.Manager", "GetDefaultDevice"),
+             [this, q, gen](const QDBusMessage &r) {
+        const bool ok = r.type() == QDBusMessage::ReplyMessage && !r.arguments().isEmpty();
+        if (gen != generation || !q->m_running || !ok) {
+            settled(q);
+            if (!ok && gen == generation)
+                q->finish(false, tr("No fingerprint reader"));
             return;
         }
-        d->device = qvariant_cast<QDBusObjectPath>(r.arguments().at(0)).path();
-        const QString device = d->device;
-        whenDone(this, acall(device, kDevIface, "Claim", {QString()}), [this, gen, device](const QDBusMessage &c) {
-            const bool claimedNow = c.type() == QDBusMessage::ReplyMessage;
-            if (gen != d->generation || !m_running) {
-                if (claimedNow)   // cancelled while claiming: hand the reader straight back
-                    acall(device, kDevIface, "Release");
-                return;
-            }
-            if (!claimedNow) {
-                qWarning("fprintd Claim: %s %s", qPrintable(c.errorName()), qPrintable(c.errorMessage()));
-                finish(false, c.errorName().endsWith(QLatin1String("AlreadyInUse")) ? tr("The fingerprint reader is busy")
-                              : c.errorName().endsWith(QLatin1String("PermissionDenied"))
-                                  ? tr("The system doesn't allow this session to use the fingerprint reader")
-                                  : tr("The fingerprint reader can't be used right now"));
-                return;
-            }
-            d->claimed = true;
-            QDBusConnection::systemBus().connect(QString::fromLatin1(kSvc), device, QString::fromLatin1(kDevIface),
-                                                 QStringLiteral("VerifyStatus"), &d->listener,
-                                                 SLOT(onVerifyStatus(QString, bool)));
-            whenDone(this, acall(device, kDevIface, "VerifyStart", {QStringLiteral("any")}), [this, gen](const QDBusMessage &v) {
-                if (gen != d->generation || !m_running)
-                    return;
-                if (v.type() != QDBusMessage::ReplyMessage) {
-                    qWarning("fprintd VerifyStart: %s %s", qPrintable(v.errorName()), qPrintable(v.errorMessage()));
-                    finish(false, tr("The fingerprint check could not start"));
-                    return;
-                }
-                d->timeout.start(kVerifyWindowMs);
-                emit prompt(tr("Touch the fingerprint reader"));
-            });
-        });
+        device = qvariant_cast<QDBusObjectPath>(r.arguments().at(0)).path();
+        whenDone(q, acall(device, kDevIface, "Claim", {QString()}), [this, q, gen](const QDBusMessage &c) { claimed(q, gen, c); });
     });
+}
+
+void BiometricAuth::Impl::claimed(BiometricAuth *q, quint64 gen, const QDBusMessage &c)
+{
+    const bool wanted = gen == generation && q->m_running;
+    if (c.type() != QDBusMessage::ReplyMessage) {
+        qWarning("fprintd Claim: %s %s", qPrintable(c.errorName()), qPrintable(c.errorMessage()));
+        const bool inUse = c.errorName().endsWith(QLatin1String("AlreadyInUse"));
+        if (wanted && inUse && retries < 2) {   // the login screen or sudo may be just letting go of it
+            ++retries;
+            QTimer::singleShot(1200, q, [this, q] { settled(q); });
+            return;
+        }
+        const bool unanswered = c.errorName().endsWith(QLatin1String("NoReply")) || c.errorName().endsWith(QLatin1String("Timeout"));
+        if (unanswered)
+            release(q);   // it may still be granted
+        else
+            settled(q);
+        if (wanted)
+            q->finish(false, inUse ? tr("The fingerprint reader is in use by another program")
+                             : c.errorName().endsWith(QLatin1String("PermissionDenied"))
+                                 ? tr("The system doesn't allow this session to use the fingerprint reader")
+                                 : tr("The fingerprint reader can't be used right now"));
+        return;
+    }
+    if (!wanted) {   // cancelled while claiming: hand the reader straight back
+        release(q);
+        return;
+    }
+    listening = gen;
+    QDBusConnection::systemBus().connect(QString::fromLatin1(kSvc), device, QString::fromLatin1(kDevIface),
+                                         QStringLiteral("VerifyStatus"), &listener, SLOT(onVerifyStatus(QString, bool)));
+    whenDone(q, acall(device, kDevIface, "VerifyStart", {QStringLiteral("any")}), [this, q, gen](const QDBusMessage &v) {
+        const bool started = v.type() == QDBusMessage::ReplyMessage;
+        if (gen == generation && q->m_running && started) {
+            phase = Verifying;
+            timeout.start(kVerifyWindowMs);
+            emit q->prompt(tr("Touch the fingerprint reader"));
+            return;
+        }
+        if (started)
+            stop(q);
+        else
+            release(q);
+        if (!started) {
+            qWarning("fprintd VerifyStart: %s %s", qPrintable(v.errorName()), qPrintable(v.errorMessage()));
+            if (gen == generation)
+                q->finish(false, tr("The fingerprint check could not start"));
+        }
+    });
+}
+
+void BiometricAuth::Impl::stop(BiometricAuth *q)
+{
+    phase = Ending;
+    whenDone(q, acall(device, kDevIface, "VerifyStop"), [this, q](const QDBusMessage &) { release(q); });
+}
+
+void BiometricAuth::Impl::release(BiometricAuth *q)
+{
+    phase = Ending;
+    QDBusConnection::systemBus().disconnect(QString::fromLatin1(kSvc), device, QString::fromLatin1(kDevIface),
+                                            QStringLiteral("VerifyStatus"), &listener, SLOT(onVerifyStatus(QString, bool)));
+    whenDone(q, acall(device, kDevIface, "Release"), [this, q](const QDBusMessage &) { settled(q); });
+}
+
+// The reader is ours no more. A check asked for meanwhile starts now.
+void BiometricAuth::Impl::settled(BiometricAuth *q)
+{
+    phase = Idle;
+    if (q->m_running)
+        QTimer::singleShot(0, q, [this, q] {
+            if (q->m_running && phase == Idle)
+                start(q);
+        });
 }
 
 void BiometricAuth::cancel()
@@ -183,17 +257,8 @@ void BiometricAuth::finish(bool ok, const QString &message)
         return;
     m_running = false;
     d->timeout.stop();
-    if (!d->device.isEmpty()) {
-        QDBusConnection::systemBus().disconnect(QString::fromLatin1(kSvc), d->device, QString::fromLatin1(kDevIface),
-                                                QStringLiteral("VerifyStatus"), &d->listener,
-                                                SLOT(onVerifyStatus(QString, bool)));
-        if (d->claimed) {
-            // Sent in order without waiting for the answers: closing a dialog never waits on the reader.
-            acall(d->device, kDevIface, "VerifyStop");
-            acall(d->device, kDevIface, "Release");
-            d->claimed = false;
-        }
-    }
+    if (d->phase == Impl::Verifying)
+        d->stop(this);   // while claiming, the answer still to come ends it
     emit finished(ok, message);
 }
 
