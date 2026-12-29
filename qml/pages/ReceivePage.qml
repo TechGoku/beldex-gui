@@ -21,21 +21,23 @@ BdxPage {
     }
     readonly property string uri: w && current.address.length > 0 ? w.makePaymentUri(current.address, amount.text, memo.text) : ""
 
-    title: "Receive BDX"
-    subtitle: "Every subaddress points to this wallet. Use a new one per payer so payments can't be linked."
+    title: qsTr("Receive BDX")
+    subtitle: qsTr("Every subaddress points to this wallet. Use a new one per payer so payments can't be linked.")
 
     headerRight: [
         ComboBox {
             id: accountBox
             visible: page.w && page.w.accounts.length > 1
-            model: page.w ? page.w.accounts.map(a => "#" + a.index + "  " + (a.label || "Account")) : []
+            model: page.w ? page.w.accounts.map(a => "#" + a.index + "  " + (a.label || /*: an account of the wallet that has no name */ qsTr("Account"))) : []
             currentIndex: page.w ? page.w.accountIndex : 0
             onActivated: i => { page.w.accountIndex = i; page.selected = 0 }
             implicitWidth: 220
         },
         BdxButton {
-            text: "+ Account"
-            onClicked: { page.w.addAccount("Account " + page.w.accounts.length) }
+            //: button: adds an account to the wallet
+            text: "+ " + qsTr("Account", "button, add")
+            //: name given to a new account; %1 is its number
+            onClicked: { page.w.addAccount(qsTr("Account %1").arg(page.w.accounts.length)) }
         }
     ]
 
@@ -46,7 +48,7 @@ BdxPage {
         rowSpacing: 22
 
         Panel {
-            title: page.current.address.length === 0 ? "Loading address…" : page.current.index === 0 ? "Primary address" : "Subaddress #" + page.current.index
+            title: page.current.address.length === 0 ? qsTr("Loading address…") : page.current.index === 0 ? qsTr("Primary address") : /*: %1 is the number of the subaddress */ qsTr("Subaddress #%1").arg(page.current.index)
             note: page.current.label
             Layout.preferredWidth: page.wide ? 420 : -1
             Layout.fillWidth: !page.wide
@@ -65,22 +67,22 @@ BdxPage {
                     smooth: false
                 }
             }
-            CopyField { label: "Address"; value: page.current.address }
+            CopyField { label: qsTr("Address"); value: page.current.address }
             RowLayout {
                 spacing: 12
                 Layout.fillWidth: true
                 BdxTextField {
                     id: amount
-                    label: "Amount (optional)"
+                    label: qsTr("Amount (optional)")
                     placeholderText: "0.00"
                     suffix: "BDX"
                     validator: RegularExpressionValidator { regularExpression: /^\d{0,10}(\.\d{0,9})?$/ }
                     Layout.preferredWidth: 170
                 }
-                BdxTextField { id: memo; label: "Description"; placeholderText: "Invoice #42"; Layout.fillWidth: true }
+                BdxTextField { id: memo; label: qsTr("Description"); placeholderText: /*: example of a payment description */ qsTr("Invoice #42"); Layout.fillWidth: true }
             }
             CopyField {
-                label: "Payment link"
+                label: qsTr("Payment link")
                 value: page.uri
                 visible: page.uri.length > 0 && (amount.text.length > 0 || memo.text.length > 0)
                 valueColor: Theme.textDim
@@ -88,8 +90,9 @@ BdxPage {
         }
 
         Panel {
-            title: "Subaddresses"
-            note: page.w ? page.w.subaddresses.length + " in this account" : ""
+            title: qsTr("Subaddresses")
+            //: %n is a number of subaddresses
+            note: page.w ? qsTr("%n in this account", "", page.w.subaddresses.length) : ""
             contentPadding: 0
             spacing: 0
             Layout.fillWidth: true
@@ -97,7 +100,7 @@ BdxPage {
             headerExtra: BdxButton {
                 compact: true
                 variant: "accent"
-                text: "+ New subaddress"
+                text: "+ " + qsTr("New subaddress")
                 enabled: page.w && page.w.subaddressesLoaded
                 onClicked: {
                     page.wanted = page.w.subaddresses.length + 1
@@ -115,8 +118,9 @@ BdxPage {
                     anchors.rightMargin: Theme.pad
                     spacing: 12
                     Mono { text: "#"; Layout.preferredWidth: 34 }
-                    Mono { text: "Label"; Layout.preferredWidth: 170 }
-                    Mono { text: "Address"; Layout.fillWidth: true }
+                    //: column heading: the name the user gave a subaddress
+                    Mono { text: qsTr("Label"); Layout.preferredWidth: 170 }
+                    Mono { text: qsTr("Address"); Layout.fillWidth: true }
                 }
             }
             Repeater {
@@ -153,7 +157,7 @@ BdxPage {
                             selectionColor: Theme.green
                             Mono {
                                 visible: parent.text.length === 0 && !parent.activeFocus
-                                text: "add label…"
+                                text: qsTr("add label…")
                                 color: Theme.textFaint
                                 font.italic: true
                             }
@@ -167,8 +171,9 @@ BdxPage {
                         }
                         BdxButton {
                             compact: true
-                            text: "Copy"
-                            onClicked: { WalletManager.copyToClipboard(subRow.modelData.address); App.toast("Address copied", "ok") }
+                            //: button: copies the address
+                            text: qsTr("Copy")
+                            onClicked: { WalletManager.copyToClipboard(subRow.modelData.address); App.toast(qsTr("Address copied"), "ok") }
                         }
                     }
                 }

@@ -54,12 +54,17 @@ class BeldexPendingTx final : public IPendingTx {
 public:
     // Made on the wallet's worker thread. The amounts are read here, once: core's amount() takes the refresh lock and
     // asks the node for its hard fork on every call, which froze the confirm dialog when the node was slow.
-    explicit BeldexPendingTx(::Wallet::PendingTransaction *tx) : m_tx(tx)
+    explicit BeldexPendingTx(::Wallet::PendingTransaction *tx, quint64 unlockHeight = 0, quint64 burned = 0)
+        : m_tx(tx), m_unlock(unlockHeight)
     {
         if (m_tx && m_tx->good()) {
             m_amount = m_tx->amount();
             m_fee = m_tx->fee();
             m_count = m_tx->txCount();
+            if (burned) {   // core counts what is burned as part of the fee
+                m_amount = burned;
+                m_fee -= std::min(m_fee, burned);
+            }
         }
     }
     // Deleted directly (that is all core's disposeTransaction does): it may outlive the wallet it was made for, when
@@ -70,6 +75,7 @@ public:
     quint64 amount() const override { return m_amount; }
     quint64 fee() const override { return m_fee; }
     quint64 txCount() const override { return m_count; }
+    quint64 unlockHeight() const override { return m_unlock; }
     QStringList txids() const override
     {
         QStringList out;
@@ -79,10 +85,11 @@ public:
         return out;
     }
     bool commit(bool flash) override { return m_tx && m_tx->commit("", false, flash); }
+    bool saveUnsigned(const QString &file) override { return m_tx && m_tx->commit(s(file), true, false); }
 
 private:
     ::Wallet::PendingTransaction *m_tx;
-    quint64 m_amount = 0, m_fee = 0, m_count = 0;
+    quint64 m_amount = 0, m_fee = 0, m_count = 0, m_unlock = 0;
 };
 
 // Bridges ::Wallet::WalletListener (called on the wallet's refresh thread) to IWalletListener.
@@ -233,7 +240,8 @@ public:
             r.account = t->subaddrAccount();
             r.tokenId = q(t->tokenId());
             const std::string pay = t->payType();
-            if (pay == "register") r.kind = TxRecord::Kind::TokenRegister;
+            if (pay == "burn") r.kind = TxRecord::Kind::Burn;
+            else if (pay == "register") r.kind = TxRecord::Kind::TokenRegister;
             else if (pay == "mint") r.kind = TxRecord::Kind::TokenMint;
             else if (pay == "burn_token") r.kind = TxRecord::Kind::TokenBurn;
             else if (pay == "update") r.kind = TxRecord::Kind::TokenUpdate;
@@ -294,7 +302,7 @@ public:
     std::unique_ptr<IPendingTx> createSweepAll(uint32_t priority, quint32 account) override
     {
         // "BDX": native coins only (no token id would sweep every privacy token too); no address: to ourselves.
-        return wrap(m_w->createSweepAllTransaction(std::string("BDX"), std::nullopt, priority, account, {}));
+        return wrap(m_w->createSweepAllTransaction(std::string("BDX"), std::nullopt, priority, account, allAddresses(account)));
     }
     std::unique_ptr<IPendingTx> sweep(const QString &what, const QString &address, uint32_t priority,
                                       quint32 account) override
@@ -308,7 +316,7 @@ public:
         std::optional<std::string> dst;
         if (!address.isEmpty())
             dst = s(address);
-        return wrap(m_w->createSweepAllTransaction(mode, dst, priority, account, {}));
+        return wrap(m_w->createSweepAllTransaction(mode, dst, priority, account, allAddresses(account)));
     }
     quint64 estimateFee(uint32_t priority, quint32 recipients) const override
     {
@@ -328,6 +336,10 @@ public:
     std::unique_ptr<IPendingTx> stake(const QString &mnKey, quint64 amount) override
     {
         return wrap(m_w->stakePending(s(mnKey), amount));
+    }
+    std::unique_ptr<IPendingTx> registerMasterNode(const QString &command) override
+    {
+        return wrap(m_w->registerMasterNodePending(s(command)));
     }
     StakeUnlockResult canRequestStakeUnlock(const QString &mnKey) override
     {
@@ -405,6 +417,187 @@ public:
         return wrap(m_w->updateTokenTransaction(s(id), s(json), priority, 0, {}));
     }
 
+    QVariantMap tool(const QString &op, const QVariantMap &a) override
+    {
+        auto str = [&a](const char *k) { return a.value(QLatin1String(k)).toString().trimmed(); };
+        auto arg = [&str](const char *k) { return s(str(k)); };
+        auto num = [&a](const char *k) { return quint32(a.value(QLatin1String(k)).toUInt()); };
+        const std::string msg = s(a.value(QStringLiteral("message")).toString());   // exactly as typed: it is signed
+        auto fail = [this] {
+            const QString why = q(m_w->status().second);
+            return QVariantMap{{"error", why.isEmpty() ? QStringLiteral("The wallet could not do this") : why}};
+        };
+        auto done = [&fail](bool ok, QVariantMap r = {}) { return ok ? r : fail(); };
+        auto text = [&fail](const char *k, const std::string &v) { return v.empty() ? fail() : QVariantMap{{QLatin1String(k), q(v)}}; };
+        auto bdx = [](uint64_t v) { return formatAtomic(v, kDecimals); };
+
+        // --- payment proofs
+        if (op == QLatin1String("txProof")) return text("proof", m_w->getTxProof(arg("txid"), arg("address"), msg));
+        if (op == QLatin1String("spendProof")) return text("proof", m_w->getSpendProof(arg("txid"), msg));
+        if (op == QLatin1String("reserveProof")) {
+            const bool all = str("amount").isEmpty();
+            const auto amount = parseUnits(str("amount"), kDecimals);
+            if (!all && (!amount || *amount == 0))   // never fall back to proving everything
+                return {{"error", QStringLiteral("Enter a valid amount")}};
+            return text("proof", m_w->getReserveProof(all, num("account"), amount.value_or(0), msg));
+        }
+        bool good = false, inPool = false;
+        uint64_t received = 0, conf = 0, total = 0, spent = 0, unspent = 0, height = 0;
+        // (The call first, then its results: as arguments of one call they would be read before it has run.)
+        if (op == QLatin1String("checkTxKey")) {
+            const bool ok = m_w->checkTxKey(arg("txid"), arg("key"), arg("address"), received, inPool, conf);
+            return done(ok, {{"good", received > 0}, {"tokens", m_w->lastCheckFoundTokens()}, {"received", bdx(received)},
+                             {"inPool", inPool}, {"confirmations", double(conf)}});
+        }
+        if (op == QLatin1String("checkTxProof")) {
+            const bool ok = m_w->checkTxProof(arg("txid"), arg("address"), msg, arg("proof"), good, received, inPool, conf);
+            // A valid signature about a transaction that paid this address nothing is no proof of payment.
+            return done(ok, {{"good", good && received > 0}, {"signed", good}, {"tokens", good && m_w->lastCheckFoundTokens()},
+                             {"received", bdx(received)}, {"inPool", inPool}, {"confirmations", double(conf)}});
+        }
+        if (op == QLatin1String("checkSpendProof")) {
+            const bool ok = m_w->checkSpendProof(arg("txid"), msg, arg("proof"), good);
+            return done(ok, {{"good", good}});
+        }
+        if (op == QLatin1String("checkReserveProof")) {
+            const bool ok = m_w->checkReserveProof(arg("address"), msg, arg("proof"), good, total, spent);
+            return done(ok, {{"good", good}, {"total", bdx(total)}, {"spent", bdx(spent)}});
+        }
+        if (op == QLatin1String("setTxKey")) return done(m_w->setTxKey(arg("txid"), arg("key")));
+
+        // --- key images, outputs, offline signing
+        const std::string file = arg("file");
+        if (op == QLatin1String("exportKeyImages")) return done(m_w->exportKeyImages(file));
+        if (op == QLatin1String("importKeyImages")) {
+            const bool ok = m_w->importKeyImages(file, height, spent, unspent);
+            return done(ok, {{"height", double(height)}, {"spent", bdx(spent)}, {"unspent", bdx(unspent)}});
+        }
+        if (op == QLatin1String("exportOutputs")) return done(m_w->exportOutputs(file, true));
+        if (op == QLatin1String("importOutputs")) {
+            if (m_w->watchOnly())   // it would make up key images it can't know
+                return {{"error", QStringLiteral("Import outputs into the wallet that has the spend key")}};
+            return done(m_w->importOutputs(file));
+        }
+        if (op == QLatin1String("rescanSpent")) return done(m_w->rescanSpent());
+        if (op == QLatin1String("createViewOnly"))
+            return done(m_w->createWatchOnly(file, s(a.value(QStringLiteral("newPassword")).toString()), "English"));
+        if (op == QLatin1String("loadUnsigned") || op == QLatin1String("signUnsigned")) {
+            std::unique_ptr<::Wallet::UnsignedTransaction> tx{m_w->loadUnsignedTx(file)};
+            if (!tx || !tx->good())
+                return {{"error", tx ? q(tx->status().second) : QStringLiteral("Could not read the file")}};
+            std::vector<::Wallet::UnsignedTransaction::Payment> pays;
+            std::string why;
+            if (!tx->payments(pays, why))
+                return {{"error", q(why)}};
+            if (op == QLatin1String("signUnsigned"))
+                return tx->sign(arg("out")) ? QVariantMap{} : QVariantMap{{"error", q(tx->status().second)}};
+            uint64_t amount = 0, fee = 0;
+            QVariantList to;
+            for (const auto &p : pays) {
+                amount += p.amount;
+                to << QVariantMap{{"address", q(p.address)}, {"amount", bdx(p.amount)}};
+            }
+            for (auto v : tx->fee()) fee += v;
+            return {{"amount", bdx(amount)}, {"fee", bdx(fee)}, {"count", int(tx->txCount())}, {"to", to}};
+        }
+        if (op == QLatin1String("submitSigned")) return done(m_w->submitTransaction(file));
+
+        // --- coins
+        if (op == QLatin1String("coins")) {
+            QVariantList out;
+            for (const auto &x : m_w->unspentCoins())
+                out << QVariantMap{{"keyImage", q(x.key_image)}, {"txid", q(x.txid)}, {"tokenId", q(x.token_id)}, {"atomic", QString::number(x.amount)},
+                                   {"amount", x.token_id.empty() ? formatAtomic(x.amount, 4) : QString()}, {"height", double(x.block_height)},
+                                   {"account", x.account}, {"index", x.index}, {"unlocked", x.unlocked}, {"frozen", x.frozen}};
+            return {{"coins", out}};
+        }
+        if (op == QLatin1String("freeze")) return done(m_w->setCoinFrozen(arg("keyImage"), a.value(QStringLiteral("on")).toBool()));
+        if (op == QLatin1String("ring")) {
+            std::vector<std::pair<std::string, std::vector<uint64_t>>> rings;
+            if (!m_w->getRings(arg("txid"), rings))
+                return fail();
+            QVariantList out;
+            for (const auto &r : rings) {
+                QStringList members;
+                for (auto i : r.second) members << QString::number(i);
+                out << QVariantMap{{"keyImage", q(r.first)}, {"members", members.join(QLatin1Char(' '))}};
+            }
+            return {{"rings", out}};
+        }
+
+        // --- addresses, names, seed
+        if (op == QLatin1String("integrated")) {
+            const std::string id = arg("paymentId").empty() ? BWallet::genPaymentId() : arg("paymentId");
+            const std::string addr = m_w->integratedAddress(id);
+            return addr.empty() ? QVariantMap{{"error", QStringLiteral("A payment ID is 16 hexadecimal characters")}}
+                                : QVariantMap{{"address", q(addr)}, {"paymentId", q(id)}};
+        }
+        if (op == QLatin1String("signAs")) return text("signature", m_w->signMessageAs(msg, num("account"), num("index")));
+        // The command line wallet's `sign` and `verify`: the file's bytes, signed like a message.
+        if (op == QLatin1String("signFile")) {
+            QString why;
+            const auto data = readFile(a.value(QStringLiteral("file")).toString(), why);
+            if (!data)
+                return {{"error", why}};
+            if (num("index") >= m_w->numSubaddresses(num("account")))
+                return {{"error", QStringLiteral("This account has no such address")}};
+            const std::string address = m_w->address(num("account"), num("index"));
+            const std::string sig = m_w->signMessageAs(*data, num("account"), num("index"));
+            if (sig.empty())
+                return fail();
+            // Never hand out one that others would find invalid (a multisig wallet can't sign alone, for one).
+            if (!m_w->verifySignedMessage(*data, address, sig))
+                return {{"error", QStringLiteral("This wallet can't sign files")}};
+            return {{"signature", q(sig)}, {"address", q(address)}, {"size", double(data->size())}};
+        }
+        if (op == QLatin1String("verifyFile")) {
+            QString why;
+            const auto data = readFile(a.value(QStringLiteral("file")).toString(), why);
+            if (!data)
+                return {{"error", why}};
+            return {{"good", m_w->verifySignedMessage(*data, arg("address"), arg("signature"))}, {"size", double(data->size())}};
+        }
+        if (op == QLatin1String("encryptedSeed")) return text("seed", m_w->encryptedSeed(s(a.value(QStringLiteral("passphrase")).toString())));
+        if (op == QLatin1String("bnsLookup")) {
+            requireNode();
+            const auto list = m_w->bnsLookup(arg("name"));
+            if (!m_w->good())
+                return fail();
+            if (list.empty())
+                return {{"found", false}};
+            const auto &b = list.front();
+            return {{"found", true}, {"name", q(b.name)}, {"owner", q(b.owner)}, {"backupOwner", q(b.backup_owner)}, {"bchat", q(b.value_bchat)},
+                    {"wallet", q(b.value_wallet)}, {"belnet", q(b.value_belnet)}, {"eth", q(b.value_eth_addr)},
+                    {"expirationHeight", double(b.expiration_height)}};
+        }
+        return {{"error", QStringLiteral("Unknown operation")}};
+    }
+    std::unique_ptr<IPendingTx> toolTransaction(const QString &op, const QVariantMap &a, uint32_t priority, quint32 account) override
+    {
+        const std::string to = s(a.value(QStringLiteral("address")).toString());
+        if (op == QLatin1String("locked")) {
+            std::vector<std::string> addresses;
+            std::vector<uint64_t> amounts;   // empty = everything, to the one address
+            for (const QString &v : a.value(QStringLiteral("addresses")).toStringList())
+                addresses.push_back(s(v));
+            for (const QVariant &v : a.value(QStringLiteral("amounts")).toList())
+                amounts.push_back(v.toULongLong());
+            uint64_t unlock = 0;
+            auto *tx = m_w->createLockedTransaction(addresses, amounts, a.value(QStringLiteral("blocks")).toULongLong(), priority, account, unlock);
+            return std::make_unique<BeldexPendingTx>(tx, unlock);
+        }
+        if (op == QLatin1String("burn")) {
+            uint64_t burned = 0;
+            auto *tx = m_w->createBurnTransaction(a.value(QStringLiteral("atomic")).toULongLong(), s(a.value(QStringLiteral("txid")).toString()), priority, account, burned);
+            return std::make_unique<BeldexPendingTx>(tx, 0, burned);
+        }
+        if (op == QLatin1String("sweepCoin"))
+            return wrap(m_w->sweepCoinTransaction(s(a.value(QStringLiteral("keyImage")).toString()), to, priority));
+        if (op == QLatin1String("sweepBelow"))
+            return wrap(m_w->sweepBelowTransaction(a.value(QStringLiteral("threshold")).toULongLong(), to, priority, account));
+        return wrap(m_w->createSweepUnmixableTransaction());
+    }
+
     QString signMessage(const QString &m) override { return q(m_w->signMessage(s(m))); }
     bool verifySignedMessage(const QString &m, const QString &a, const QString &sig) const override
     {
@@ -412,6 +605,43 @@ public:
     }
 
 private:
+    // A whole file, or nothing and the reason. Core signs from memory, so there is a limit.
+    static std::optional<std::string> readFile(const QString &path, QString &why)
+    {
+        const QFileInfo info(path);
+        QFile f(path);
+        if (!info.isFile() || !f.open(QIODevice::ReadOnly)) {
+            why = QStringLiteral("Could not read the file");
+            return {};
+        }
+        const qint64 size = f.size();
+        if (size > 1024LL * 1024 * 1024) {
+            why = QStringLiteral("The file is larger than 1 GB. Sign a text file with its checksum instead");
+            return {};
+        }
+        std::string data(size_t(size), '\0');
+        qint64 got = 0;
+        while (got < size) {
+            const qint64 n = f.read(data.data() + got, size - got);
+            if (n <= 0)
+                break;
+            got += n;
+        }
+        char more;
+        if (got != size || f.read(&more, 1) > 0) {
+            why = QStringLiteral("The file changed while it was read. Try again");
+            return {};
+        }
+        return data;
+    }
+    // For what takes everything: without a list core sends the coins of one address only, picked at random.
+    std::set<uint32_t> allAddresses(quint32 account) const
+    {
+        std::set<uint32_t> out;
+        for (uint32_t i = 0, n = uint32_t(m_w->numSubaddresses(account)); i < n; ++i)
+            out.insert(i);
+        return out;
+    }
     // Core answers "no stakes" and "no names" when it can't reach the node; that must not replace what is known.
     void requireNode() const
     {
@@ -504,7 +734,8 @@ public:
     }
     bool verifyPassword(const QString &keysFile, const QString &pw) override
     {
-        return m_mgr->verifyWalletPassword(s(keysFile), s(pw), false);
+        // A view-only wallet has no spend key, and core then calls the right password wrong unless told not to look for one.
+        return m_mgr->verifyWalletPassword(s(keysFile), s(pw), false) || m_mgr->verifyWalletPassword(s(keysFile), s(pw), true);
     }
     qint64 estimateHeightForDate(NetType net, const QDate &d) const override { return estimateHeightFromDate(net, d); }
 

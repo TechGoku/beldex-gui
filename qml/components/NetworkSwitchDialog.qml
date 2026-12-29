@@ -7,7 +7,7 @@ import BeldexGui
 // closes this one and opens (or first creates) that one.
 BdxDialog {
     id: root
-    title: "Switch network"
+    title: qsTr("Switch network")
     dialogWidth: 560
 
     property int target: -1
@@ -62,19 +62,22 @@ BdxDialog {
             if (scan.current === "new") {
                 if (nodeHeight <= 0) {
                     pw.error = probeAddress.length > 0
-                        ? "Still asking the " + targetName.toLowerCase() + " node for its height. Try again, or pick another start."
-                        : "No " + targetName.toLowerCase() + " node answered. Pick Full history or a block."
+                        //: %1 is a network name: mainnet, testnet or devnet
+                        ? qsTr("Still asking the %1 node for its height. Try again, or pick another start.").arg(targetName.toLowerCase())
+                        //: %1 is a network name: mainnet, testnet or devnet
+                        : qsTr("No %1 node answered. Pick Full history or a block.").arg(targetName.toLowerCase())
                     return
                 }
                 height = Math.max(0, nodeHeight - 20)   // a little margin for blocks mined meanwhile
             } else if (scan.current === "block") {
                 height = parseInt(heightField.text, 10)
                 if (isNaN(height) || height < 0) {
-                    heightField.error = "Enter a block number"
+                    heightField.error = qsTr("Enter a block number")
                     return
                 }
                 if (nodeHeight > 0 && height > nodeHeight) {
-                    heightField.error = "The chain has only " + App.fmtHeight(nodeHeight) + " blocks"
+                    //: %1 is a number of blocks, already formatted
+                    heightField.error = qsTr("The chain has only %1 blocks").arg(App.fmtHeight(nodeHeight))
                     return
                 }
             }
@@ -109,8 +112,8 @@ BdxDialog {
     ChipGroup {
         id: netChips
         model: WalletManager.showTestNetworks
-               ? [{ value: 0, label: "Mainnet" }, { value: 1, label: "Testnet" }, { value: 2, label: "Devnet" }]
-               : [{ value: 0, label: "Mainnet" }]
+               ? [{ value: 0, label: qsTr("Mainnet") }, { value: 1, label: qsTr("Testnet") }, { value: 2, label: qsTr("Devnet") }]
+               : [{ value: 0, label: qsTr("Mainnet") }]
         onPicked: v => root.pick(v)
     }
 
@@ -120,25 +123,28 @@ BdxDialog {
         color: Theme.textDim
         lineHeight: 1.3
         text: root.target === root.current
-              ? "This wallet is open on " + root.currentName + "."
+              //: %1 is a network name: MAINNET, TESTNET or DEVNET
+              ? qsTr("This wallet is open on %1.").arg(root.currentName)
               : root.isNew
-                ? "Creates a " + root.targetName + " copy of this wallet from its seed (the same keys, with "
-                  + root.targetName + " addresses), saved next to it as “" + root.sibling.name + "”. Your "
-                  + root.currentName + " wallet isn't changed: switch back here any time."
-                  + (root.target !== 0 ? " The first sync downloads the " + root.targetName.toLowerCase()
-                     + " block list, which takes several minutes; later switches open quickly." : "")
-                : "Opens “" + root.sibling.name + "”, this wallet's " + root.targetName + " copy. Your "
-                  + root.currentName + " wallet is saved and closed first."
+                //: %1 is the network of the new copy, %2 the network of the open wallet (MAINNET, TESTNET or DEVNET), %3 the name of the copy
+                ? qsTr("Creates a %1 copy of this wallet from its seed (the same keys, with %1 addresses), saved next to it as “%3”. Your %2 wallet isn't changed: switch back here any time.")
+                      .arg(root.targetName).arg(root.currentName).arg(root.sibling.name)
+                  //: %1 is a network name: testnet or devnet
+                  + (root.target !== 0 ? " " + qsTr("The first sync downloads the %1 block list, which takes several minutes; later switches open quickly.").arg(root.targetName.toLowerCase()) : "")
+                //: %1 is the network of the copy, %2 the network of the open wallet (MAINNET, TESTNET or DEVNET), %3 the name of the copy
+                : qsTr("Opens “%3”, this wallet's %1 copy. Your %2 wallet is saved and closed first.")
+                      .arg(root.targetName).arg(root.currentName).arg(root.sibling.name)
     }
 
     ColumnLayout {
         visible: root.isNew
         spacing: 8
         Layout.fillWidth: true
-        Caption { text: "Scan " + root.targetName.toLowerCase() + " history from" }
+        //: Heading above the choices "Now (new account)", "Full history" and "Block…"; %1 is a network name: mainnet, testnet or devnet
+        Caption { text: qsTr("Scan %1 history from").arg(root.targetName.toLowerCase()) }
         ChipGroup {
             id: scan
-            model: [{ value: "new", label: "Now (new account)" }, { value: "full", label: "Full history" }, { value: "block", label: "Block…" }]
+            model: [{ value: "new", label: qsTr("Now (new account)") }, { value: "full", label: qsTr("Full history") }, { value: "block", label: /*: choice: scan from a block number that is entered next */ qsTr("Block…") }]
             current: "new"
         }
         Mono {
@@ -147,16 +153,20 @@ BdxDialog {
             color: Theme.textFaint
             font.pixelSize: 11
             text: scan.current === "new"
-                  ? (root.nodeHeight > 0 ? "Starts at block " + App.fmtHeight(root.nodeHeight) + ". Pick Full history if this seed was already used on " + root.targetName.toLowerCase() + "."
-                     : root.probeAddress.length > 0 ? "Asking " + root.probeAddress + " for the current block…"
-                     : "No " + root.targetName.toLowerCase() + " node answered; pick Full history or a block.")
-                  : scan.current === "full" ? "Scans every block from the start. Slower, but finds any earlier " + root.targetName.toLowerCase() + " transactions."
-                  : "Scans from the block you enter."
+                  //: %1 is a block number, %2 a network name: mainnet, testnet or devnet
+                  ? (root.nodeHeight > 0 ? qsTr("Starts at block %1. Pick Full history if this seed was already used on %2.").arg(App.fmtHeight(root.nodeHeight)).arg(root.targetName.toLowerCase())
+                     //: %1 is the address of a node
+                     : root.probeAddress.length > 0 ? qsTr("Asking %1 for the current block…").arg(root.probeAddress)
+                     //: %1 is a network name: mainnet, testnet or devnet
+                     : qsTr("No %1 node answered; pick Full history or a block.").arg(root.targetName.toLowerCase()))
+                  //: %1 is a network name: mainnet, testnet or devnet
+                  : scan.current === "full" ? qsTr("Scans every block from the start. Slower, but finds any earlier %1 transactions.").arg(root.targetName.toLowerCase())
+                  : qsTr("Scans from the block you enter.")
         }
         BdxTextField {
             id: heightField
             visible: scan.current === "block"
-            label: "Block height"
+            label: qsTr("Block height")
             placeholderText: "0"
             inputMethodHints: Qt.ImhDigitsOnly
             onAccepted: root.submit()
@@ -166,17 +176,17 @@ BdxDialog {
     BdxTextField {
         id: pw
         visible: root.target !== root.current
-        label: root.isNew || root.sibling.exists !== true ? "Wallet password" : "Password of " + root.sibling.name
-        help: root.isNew ? "The copy gets the same password." : ""
+        label: root.isNew || root.sibling.exists !== true ? qsTr("Wallet password") : /*: %1 is the name of a wallet */ qsTr("Password of %1").arg(root.sibling.name)
+        help: root.isNew ? qsTr("The copy gets the same password.") : ""
         echoMode: TextInput.Password
         onAccepted: root.submit()
     }
 
     footer: [
         Item { Layout.fillWidth: true },
-        BdxButton { text: "Cancel"; onClicked: root.close() },
+        BdxButton { text: qsTr("Cancel"); onClicked: root.close() },
         BdxButton {
-            text: WalletManager.busy ? WalletManager.busyText : root.isNew ? "Create & switch" : "Switch"
+            text: WalletManager.busy ? WalletManager.busyText : root.isNew ? qsTr("Create & switch") : /*: button: switches to the chosen network */ qsTr("Switch")
             variant: "primary"
             enabled: root.target !== root.current && !WalletManager.busy
             onClicked: root.submit()

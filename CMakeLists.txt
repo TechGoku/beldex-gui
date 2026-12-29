@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(beldex-gui VERSION 0.1.5 LANGUAGES C CXX)
+project(beldex-gui VERSION 0.1.6 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)          # Beldex core's public headers need C++17
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -15,7 +15,7 @@ option(BELDEX_GUI_MOCK "Use the simulated demo engine instead of linking Beldex 
 set(BELDEX_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/beldex" CACHE PATH "Beldex core source tree")
 set(BELDEX_BUILD_DIR "${BELDEX_SOURCE_DIR}/build/release" CACHE PATH "Beldex core build tree (see scripts/build-beldex-core.sh)")
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Concurrent Svg Network)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Concurrent Svg Network LinguistTools)
 qt_standard_project_setup(REQUIRES 6.8)
 
 # --------------------------------------------------------------------------------------------
@@ -26,6 +26,7 @@ qt_add_executable(beldex-wallet-gui
     src/main/WindowChrome.cpp
     src/main/WindowChrome.h
     src/main/ScreenshotTour.h
+    src/main/Language.h
     src/qt/QRCodeImageProvider.cpp
     src/daemon/DaemonManager.cpp
     src/daemon/DaemonManager.h
@@ -33,6 +34,7 @@ qt_add_executable(beldex-wallet-gui
     src/model/TransactionHistoryModel.cpp
     src/model/TransactionHistoryModel.h
     src/libwalletqt/Amount.h
+    src/libwalletqt/CoreMessages.h
     src/libwalletqt/PendingTransaction.cpp
     src/libwalletqt/PendingTransaction.h
     src/libwalletqt/TokenRegistry.cpp
@@ -54,7 +56,7 @@ qt_add_executable(beldex-wallet-gui
     external/qrcodegen/qrcodegen.cpp
 )
 
-target_include_directories(beldex-wallet-gui PRIVATE src src/libwalletqt src/model src/daemon src/security external/qrcodegen)
+target_include_directories(beldex-wallet-gui PRIVATE src src/main src/libwalletqt src/model src/daemon src/security external/qrcodegen)
 target_compile_definitions(beldex-wallet-gui PRIVATE BELDEX_GUI_VERSION="${PROJECT_VERSION}")
 # Developer convenience only: look for beldexd in the core build tree. Off by default, so shipped binaries carry no
 # build-machine path (on Windows another user could create such a path, e.g. D:\a\..., and plant a beldexd there).
@@ -123,11 +125,22 @@ qt_add_qml_module(beldex-wallet-gui
         fonts/Michroma-Regular.ttf
         fonts/SpaceMono-Regular.ttf
         fonts/SpaceMono-Bold.ttf
+        fonts/DejaVuSansMono.ttf
+        fonts/DejaVuSansMono-Bold.ttf
         images/logo-icon.png
         images/logo-wordmark.png
         images/dot-tile.png
         images/dot-tile@2x.png
 )
+
+# Languages: translations/*.ts, packed into the program as :/i18n/*.qm. After changing a text in the app, run
+#   cmake --build <build dir> --target update_translations   and then   scripts/check-translations.py
+qt_add_translations(beldex-wallet-gui
+    TS_FILES translations/beldex-gui_de.ts translations/beldex-gui_es.ts translations/beldex-gui_fr.ts
+             translations/beldex-gui_pt_BR.ts translations/beldex-gui_ru.ts
+    PLURALS_TS_FILE translations/beldex-gui_en.ts
+    RESOURCE_PREFIX "/i18n"
+    LUPDATE_OPTIONS -no-obsolete -locations none)
 
 target_link_libraries(beldex-wallet-gui PRIVATE
     Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Concurrent Qt6::Svg Qt6::Network)

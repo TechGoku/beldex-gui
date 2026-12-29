@@ -7,6 +7,10 @@ import BeldexGui
 // tokens_by_owner — plus a searchable copy of the chain's token registry.
 BdxPage {
     id: page
+    // The balances' button column is as wide as its buttons.
+    readonly property real actionWidth: Math.max(160, sendSize.implicitWidth + burnSize.implicitWidth + 6)
+    BdxButton { id: sendSize; visible: false; compact: true; text: qsTr("Send") }
+    BdxButton { id: burnSize; visible: false; compact: true; text: qsTr("Burn") }
     wideAt: 1060   // two columns need this much room
     readonly property var w: WalletManager.wallet
     readonly property var reg: w ? w.tokenRegistry : null
@@ -25,12 +29,12 @@ BdxPage {
     readonly property bool registryRead: reg !== null && reg.updated.length > 0
     readonly property bool heldKnown: w !== null && (w.tokens.length > 0 || (w.synchronized && w.tokensLoaded))
 
-    title: "Privacy tokens"
-    subtitle: "Testnet · create, hold and send privacy tokens. Amounts are private like BDX; network fees are paid in BDX."
+    title: qsTr("Privacy tokens")
+    subtitle: qsTr("Testnet · create, hold and send privacy tokens. Amounts are private like BDX; network fees are paid in BDX.")
 
     headerRight: [
         BdxButton {
-            text: page.reg && page.reg.loading ? "Reading registry" + (page.reg.total > 0 ? " " + page.reg.loaded + " / " + page.reg.total : "…") : "Refresh tokens"
+            text: page.reg && page.reg.loading ? (page.reg.total > 0 ? /*: %1 = entries read so far, %2 = entries in all */ qsTr("Reading registry %1 / %2").arg(page.reg.loaded).arg(page.reg.total) : qsTr("Reading registry…")) : qsTr("Refresh tokens")
             enabled: page.reg && !page.reg.loading && page.w.connected
             onClicked: page.w.refreshTokens()
         }
@@ -55,16 +59,16 @@ BdxPage {
     StatGrid {
         Layout.fillWidth: true
         columns: 4
-        StatTile { label: "Tokens held"; loading: !page.heldKnown; value: String(page.w.tokens.length); sub: "account #" + page.w.accountIndex }
-        StatTile { label: "Created by you"; loading: !page.registryRead && page.w.ownedTokens.length === 0; value: String(page.w.ownedTokens.length); sub: "you can mint and update these" }
+        StatTile { label: qsTr("Tokens held"); loading: !page.heldKnown; value: String(page.w.tokens.length); sub: /*: %1 = account number */ qsTr("account #%1").arg(page.w.accountIndex) }
+        StatTile { label: qsTr("Created by you"); loading: !page.registryRead && page.w.ownedTokens.length === 0; value: String(page.w.ownedTokens.length); sub: qsTr("you can mint and update these") }
         StatTile {
-            label: "Registered on testnet"
+            label: qsTr("Registered on testnet")
             value: page.registryRead ? String(page.reg.count) : "—"
-            sub: page.reg && page.reg.loading ? (page.reg.total > 0 ? "reading " + page.reg.loaded + " / " + page.reg.total : "reading…")
+            sub: page.reg && page.reg.loading ? (page.reg.total > 0 ? /*: %1 = entries read so far, %2 = entries in all */ qsTr("reading %1 / %2").arg(page.reg.loaded).arg(page.reg.total) : qsTr("reading…"))
                  : page.reg && page.reg.error.length > 0 ? page.reg.error
-                 : page.reg && page.reg.updated.length > 0 ? "as of " + page.reg.updated : "not read yet"
+                 : page.reg && page.reg.updated.length > 0 ? /*: %1 = time the registry was last read */ qsTr("as of %1").arg(page.reg.updated) : qsTr("not read yet")
         }
-        StatTile { label: "BDX for fees"; loading: !page.w.balanceKnown; value: App.money(page.w.unlockedBalance); unit: loading ? "" : "BDX"; sub: "unlocked" }
+        StatTile { label: qsTr("BDX for fees"); loading: !page.w.balanceKnown; value: App.money(page.w.unlockedBalance); unit: loading ? "" : "BDX"; sub: qsTr("unlocked") }
     }
 
     GridLayout {
@@ -80,13 +84,14 @@ BdxPage {
 
             // --- balances --------------------------------------------------------------------
             Panel {
-                title: "Balances"
-                note: "account #" + page.w.accountIndex
+                title: qsTr("Balances")
+                //: %1 = account number
+                note: qsTr("account #%1").arg(page.w.accountIndex)
                 contentPadding: 0
                 spacing: 0
                 Layout.fillWidth: true
 
-                TableHeader { cols: [["Token", -1], ["Balance", 140], ["Unlocked", 140], ["", 160]] }
+                TableHeader { cols: [[qsTr("Token"), -1], [qsTr("Balance"), 140], [qsTr("Unlocked"), 140], ["", page.actionWidth]] }
                 Repeater {
                     model: page.w.tokens
                     delegate: TableRow {
@@ -97,7 +102,7 @@ BdxPage {
                             spacing: 10
                             Mono { text: bal.modelData.ticker; color: Theme.green; font.bold: true }
                             Mono { text: bal.modelData.fullName; color: Theme.textDim; elide: Text.ElideRight; Layout.fillWidth: true }
-                            Mono { text: "yours"; color: Theme.blue; font.pixelSize: 10; visible: bal.modelData.mine }
+                            Mono { text: /*: small tag on a token this wallet created */ qsTr("yours"); color: Theme.blue; font.pixelSize: 10; visible: bal.modelData.mine }
                         }
                         Mono { text: App.money(bal.modelData.balance); horizontalAlignment: Text.AlignRight; Layout.preferredWidth: 140; elide: Text.ElideLeft; font.bold: true }
                         Mono {
@@ -108,19 +113,19 @@ BdxPage {
                             Layout.preferredWidth: 140
                         }
                         RowLayout {
-                            Layout.preferredWidth: 160
+                            Layout.preferredWidth: page.actionWidth
                             Layout.fillWidth: false   // nested layouts fill by default, which shifts the columns
                             spacing: 6
                             Item { Layout.fillWidth: true }
-                            BdxButton { compact: true; text: "Send"; variant: "accent"; onClicked: App.go("send", { token: bal.modelData.tokenId }) }
-                            BdxButton { compact: true; text: "Burn"; onClicked: actionDialog.show("burn", bal.modelData.tokenId) }
+                            BdxButton { compact: true; text: /*: verb, button: send this token */ qsTr("Send"); variant: "accent"; onClicked: App.go("send", { token: bal.modelData.tokenId }) }
+                            BdxButton { compact: true; text: /*: verb, button: destroy some of this token for good */ qsTr("Burn"); onClicked: actionDialog.show("burn", bal.modelData.tokenId) }
                         }
                     }
                 }
                 Mono {
                     visible: page.w.tokens.length === 0
-                    text: page.w.synchronized && page.w.tokensLoaded ? "No tokens in this account. Tokens sent to your address show up here."
-                                              : "Token balances appear once the wallet has synced."
+                    text: page.w.synchronized && page.w.tokensLoaded ? qsTr("No tokens in this account. Tokens sent to your address show up here.")
+                                              : qsTr("Token balances appear once the wallet has synced.")
                     color: Theme.textFaint
                     font.italic: true
                     Layout.margins: Theme.pad
@@ -129,8 +134,8 @@ BdxPage {
 
             // --- tokens this wallet owns ------------------------------------------------------
             Panel {
-                title: "Your tokens"
-                note: !page.registryRead && !(page.reg && page.reg.loading) ? "registry not read yet" : "registered by this wallet"
+                title: qsTr("Your tokens")
+                note: !page.registryRead && !(page.reg && page.reg.loading) ? qsTr("registry not read yet") : qsTr("registered by this wallet")
                 contentPadding: 0
                 spacing: 0
                 Layout.fillWidth: true
@@ -157,23 +162,23 @@ BdxPage {
                                 spacing: 12
                                 Mono { text: own.modelData.ticker; color: Theme.green; font.pixelSize: 16; font.bold: true }
                                 Mono { text: own.modelData.fullName; color: Theme.textDim; elide: Text.ElideRight; Layout.fillWidth: true }
-                                BdxButton { compact: true; text: "Mint"; variant: "accent"; onClicked: actionDialog.show("mint", own.modelData.tokenId) }
-                                BdxButton { compact: true; text: "Update"; onClicked: actionDialog.show("update", own.modelData.tokenId) }
-                                BdxButton { compact: true; text: "Burn"; onClicked: actionDialog.show("burn", own.modelData.tokenId) }
+                                BdxButton { compact: true; text: /*: verb, button: create more of this token */ qsTr("Mint"); variant: "accent"; onClicked: actionDialog.show("mint", own.modelData.tokenId) }
+                                BdxButton { compact: true; text: /*: verb, button: change the token's metadata or owner */ qsTr("Update"); onClicked: actionDialog.show("update", own.modelData.tokenId) }
+                                BdxButton { compact: true; text: /*: verb, button: destroy some of this token for good */ qsTr("Burn"); onClicked: actionDialog.show("burn", own.modelData.tokenId) }
                             }
-                            KeyValue { key: "Supply"; keyWidth: 110; value: own.modelData.supply + " of " + own.modelData.maxSupply + " " + own.modelData.ticker }
-                            KeyValue { key: "You hold"; keyWidth: 110; value: (own.modelData.held === "—" ? "—" : App.money(own.modelData.held)) + " " + own.modelData.ticker }
-                            KeyValue { key: "Decimals"; keyWidth: 110; value: String(own.modelData.decimals) }
-                            KeyValue { key: "Metadata"; keyWidth: 110; value: own.modelData.metaInfo; visible: own.modelData.metaInfo.length > 0 }
-                            CopyField { label: "Token ID"; value: own.modelData.tokenId }
+                            KeyValue { key: qsTr("Supply"); keyWidth: 110; value: /*: %1 = current supply, %2 = maximum supply, %3 = token ticker */ qsTr("%1 of %2 %3").arg(own.modelData.supply).arg(own.modelData.maxSupply).arg(own.modelData.ticker) }
+                            KeyValue { key: qsTr("You hold"); keyWidth: 110; value: (own.modelData.held === "—" ? "—" : App.money(own.modelData.held)) + " " + own.modelData.ticker }
+                            KeyValue { key: qsTr("Decimals"); keyWidth: 110; value: String(own.modelData.decimals) }
+                            KeyValue { key: qsTr("Metadata"); keyWidth: 110; value: own.modelData.metaInfo; visible: own.modelData.metaInfo.length > 0 }
+                            CopyField { label: qsTr("Token ID"); value: own.modelData.tokenId }
                         }
                     }
                 }
                 Mono {
                     visible: page.w.ownedTokens.length === 0
-                    text: page.reg && page.reg.loading ? "Reading the token registry…"
-                        : !page.registryRead ? "Known once the token registry has been read."
-                        : "You haven't registered a token. Create one on the right."
+                    text: page.reg && page.reg.loading ? qsTr("Reading the token registry…")
+                        : !page.registryRead ? qsTr("Known once the token registry has been read.")
+                        : qsTr("You haven't registered a token. Create one on the right.")
                     color: Theme.textFaint
                     font.italic: true
                     wrapMode: Text.WordWrap
@@ -193,21 +198,21 @@ BdxPage {
             // --- register_privacy_token -------------------------------------------------------
             Panel {
                 id: createForm
-                title: "Create a token"
+                title: qsTr("Create a token")
                 Layout.fillWidth: true
                 function clear() { for (const f of [ticker, fullName, maxSupply, supply, meta]) f.text = ""; decimals.text = "8" }
 
                 BdxTextField {
                     id: ticker
-                    label: "Ticker"
-                    placeholderText: "e.g. BLINK"
-                    help: "1–14 letters or digits"
+                    label: qsTr("Ticker")
+                    placeholderText: qsTr("e.g. BLINK")
+                    help: qsTr("1–14 letters or digits")
                     validator: RegularExpressionValidator { regularExpression: /^[A-Za-z0-9]{0,14}$/ }
                 }
                 BdxTextField {
                     id: fullName
-                    label: "Name"
-                    placeholderText: "e.g. Blink Rewards"
+                    label: qsTr("Name")
+                    placeholderText: qsTr("e.g. Blink Rewards")
                     validator: RegularExpressionValidator { regularExpression: /^[A-Za-z0-9 _.\-]{0,64}$/ }
                 }
                 RowLayout {
@@ -215,7 +220,7 @@ BdxPage {
                     spacing: 12
                     BdxTextField {
                         id: decimals
-                        label: "Decimals"
+                        label: qsTr("Decimals")
                         text: "8"
                         Layout.preferredWidth: 110
                         Layout.fillWidth: false
@@ -223,7 +228,7 @@ BdxPage {
                     }
                     BdxTextField {
                         id: maxSupply
-                        label: "Maximum supply"
+                        label: qsTr("Maximum supply")
                         placeholderText: "1000000"
                         suffix: ticker.text
                         Layout.fillWidth: true
@@ -232,19 +237,19 @@ BdxPage {
                 }
                 BdxTextField {
                     id: supply
-                    label: "Initial supply (sent to you)"
-                    placeholderText: "0 — mint later"
+                    label: qsTr("Initial supply (sent to you)")
+                    placeholderText: qsTr("0 — mint later")
                     suffix: ticker.text
                     validator: RegularExpressionValidator { regularExpression: /^\d{0,20}(\.\d{0,18})?$/ }
                 }
                 BdxTextArea {
                     id: meta
-                    label: "Metadata (optional)"
-                    placeholderText: "website, description or JSON — up to 4096 characters, public"
+                    label: qsTr("Metadata (optional)")
+                    placeholderText: qsTr("website, description or JSON — up to 4096 characters, public")
                     minHeight: 70
                 }
                 BdxButton {
-                    text: page.w.busy ? page.w.busyText : "Review registration"
+                    text: page.w.busy ? page.w.busyText : qsTr("Review registration")
                     variant: "primary"
                     Layout.fillWidth: true
                     enabled: ticker.text.length > 0 && fullName.text.length > 0 && maxSupply.text.length > 0
@@ -253,7 +258,7 @@ BdxPage {
                                                       maxSupply: maxSupply.text, supply: supply.text, metaInfo: meta.text })
                 }
                 Mono {
-                    text: "Costs 100 BDX on testnet (50 burned, 50 to governance) plus the network fee, and locks another 100 BDX as collateral for about 6 months (518,400 blocks), so 200+ unlocked BDX are needed. Minting burns 5 BDX, updating 1 BDX, burning is free. The ticker, name, decimals and maximum supply are fixed once registered; this wallet becomes the owner and alone can mint more or change the metadata."
+                    text: qsTr("Costs 100 BDX on testnet (50 burned, 50 to governance) plus the network fee, and locks another 100 BDX as collateral for about 6 months (518,400 blocks), so 200+ unlocked BDX are needed. Minting burns 5 BDX, updating 1 BDX, burning is free. The ticker, name, decimals and maximum supply are fixed once registered; this wallet becomes the owner and alone can mint more or change the metadata.")
                     color: Theme.textFaint
                     font.pixelSize: 11
                     wrapMode: Text.WordWrap
@@ -263,26 +268,27 @@ BdxPage {
 
             // --- sweep_all bdx:/token:/address ---------------------------------------------------
             Panel {
-                title: "Sweep"
+                //: noun, panel title: send everything there is to one address
+                title: qsTr("Sweep")
                 Layout.fillWidth: true
-                Caption { text: "What" }
+                Caption { text: /*: label above the choice of what to sweep */ qsTr("What") }
                 ChipGroup {
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1   // wraps to the width it gets instead of asking for one long row
                     current: page.sweepWhat
-                    model: [{ value: "bdx", label: "BDX only" }, { value: "all", label: "BDX + all tokens" }]
+                    model: [{ value: "bdx", label: qsTr("BDX only") }, { value: "all", label: qsTr("BDX + all tokens") }]
                            .concat(page.w.tokens.map(t => ({ value: t.tokenId, label: t.ticker })))
                     onPicked: v => page.sweepWhat = v
                 }
                 BdxTextField {
                     id: sweepTo
-                    label: "To address"
-                    placeholderText: "empty = this account (consolidates outputs)"
+                    label: qsTr("To address")
+                    placeholderText: qsTr("empty = this account (consolidates outputs)")
                     monoSmall: true
-                    error: text.trim().length === 0 || WalletManager.addressValid(text.trim(), page.w.netType) ? "" : "Not a valid testnet address"
+                    error: text.trim().length === 0 || WalletManager.addressValid(text.trim(), page.w.netType) ? "" : qsTr("Not a valid testnet address")
                 }
                 BdxButton {
-                    text: "Review sweep"
+                    text: qsTr("Review sweep")
                     variant: "primary"
                     Layout.fillWidth: true
                     enabled: page.w.synchronized && page.w.connected && App.nodeReady && !page.w.busy && sweepTo.error.length === 0
@@ -294,8 +300,8 @@ BdxPage {
 
     // --- tokens_by_owner and the whole registry ---------------------------------------------------
     Panel {
-        title: "Token registry"
-        note: !page.registryRead && page.results.length === 0 ? "—" : page.results.length >= 100 ? "first 100 matches" : page.results.length + " match" + (page.results.length === 1 ? "" : "es")
+        title: qsTr("Token registry")
+        note: !page.registryRead && page.results.length === 0 ? "—" : page.results.length >= 100 ? qsTr("first 100 matches") : /*: number of tokens found by the search */ qsTr("%n match(es)", "", page.results.length)
         Layout.fillWidth: true
         contentPadding: 0
         spacing: 0
@@ -305,23 +311,23 @@ BdxPage {
             Layout.margins: Theme.pad
             spacing: 12
             BdxTextField {
-                label: "Search"
-                placeholderText: "ticker, name or token id"
+                label: qsTr("Search")
+                placeholderText: qsTr("ticker, name or token id")
                 Layout.fillWidth: true
                 field.onTextChanged: page.search = field.text
             }
             BdxTextField {
                 id: ownerField
-                label: "Owner"
-                placeholderText: "address or spend public key (blank = anyone)"
+                label: qsTr("Owner")
+                placeholderText: qsTr("address or spend public key (blank = anyone)")
                 monoSmall: true
                 Layout.fillWidth: true
-                error: page.ownerBad ? "Not a testnet address or 64-hex key" : ""
+                error: page.ownerBad ? qsTr("Not a testnet address or 64-hex key") : ""
                 field.onTextChanged: page.ownerFilter = field.text
-                trailing: BdxButton { compact: true; text: "Me"; onClicked: ownerField.text = page.w.primaryAddress }
+                trailing: BdxButton { compact: true; text: /*: button: fill in this wallet's own address as the owner */ qsTr("Me"); onClicked: ownerField.text = page.w.primaryAddress }
             }
         }
-        TableHeader { cols: [["Token", -1], ["Supply", 220], ["Max supply", 220], ["Owner", 170]] }
+        TableHeader { cols: [[qsTr("Token"), -1], [qsTr("Supply"), 220], [qsTr("Max supply"), 220], [qsTr("Owner"), 170]] }
         Repeater {
             model: page.results
             delegate: TableRow {
@@ -338,7 +344,7 @@ BdxPage {
                 Mono { text: hit.modelData.supply; horizontalAlignment: Text.AlignRight; elide: Text.ElideLeft; Layout.preferredWidth: 220 }
                 Mono { text: hit.modelData.maxSupply; color: Theme.textDim; horizontalAlignment: Text.AlignRight; elide: Text.ElideLeft; Layout.preferredWidth: 220 }
                 Mono {
-                    text: page.isMine(hit.modelData.owner) ? "you" : page.shortKey(hit.modelData.owner)
+                    text: page.isMine(hit.modelData.owner) ? /*: the token's owner is the user */ qsTr("you") : page.shortKey(hit.modelData.owner)
                     color: page.isMine(hit.modelData.owner) ? Theme.blue : Theme.textDim
                     Layout.preferredWidth: 170
                 }
@@ -346,9 +352,9 @@ BdxPage {
         }
         Mono {
             visible: page.results.length === 0
-            text: page.reg && page.reg.loading ? "Reading the token registry from the node" + (page.reg.total > 0 ? " (" + page.reg.loaded + " / " + page.reg.total + ")" : "") + "…"
-                : !page.registryRead ? "The registry hasn't been read yet. It loads after the wallet syncs, or press Refresh tokens."
-                : "No token matches."
+            text: page.reg && page.reg.loading ? (page.reg.total > 0 ? /*: %1 = entries read so far, %2 = entries in all */ qsTr("Reading the token registry from the node (%1 / %2)…").arg(page.reg.loaded).arg(page.reg.total) : qsTr("Reading the token registry from the node…"))
+                : !page.registryRead ? qsTr("The registry hasn't been read yet. It loads after the wallet syncs, or press Refresh tokens.")
+                : qsTr("No token matches.")
             color: Theme.textFaint
             font.italic: true
             Layout.margins: Theme.pad
@@ -361,8 +367,8 @@ BdxPage {
         objectName: "actionDialog"
         property string mode: "mint"
         property var tok: ({})
-        title: mode === "mint" ? "Mint " + (tok.ticker || "")
-             : mode === "burn" ? "Burn " + (tok.ticker || "") : "Update " + (tok.ticker || "")
+        title: mode === "mint" ? /*: verb, dialog title; %1 = token ticker */ qsTr("Mint %1").arg(tok.ticker || "")
+             : mode === "burn" ? /*: verb, dialog title; %1 = token ticker */ qsTr("Burn %1").arg(tok.ticker || "") : /*: verb, dialog title; %1 = token ticker */ qsTr("Update %1").arg(tok.ticker || "")
         function show(m, id) {
             mode = m
             const r = page.reg.get(id)
@@ -373,37 +379,37 @@ BdxPage {
             open()
         }
 
-        KeyValue { key: "Token"; keyWidth: 110; value: (actionDialog.tok.fullName || "") + "  ·  " + actionDialog.tok.tokenId; }
+        KeyValue { key: qsTr("Token"); keyWidth: 110; value: (actionDialog.tok.fullName || "") + "  ·  " + actionDialog.tok.tokenId; }
         KeyValue {
-            key: "Supply"; keyWidth: 110
-            value: (actionDialog.tok.supply || "?") + " of " + (actionDialog.tok.maxSupply || "?")
+            key: qsTr("Supply"); keyWidth: 110
+            value: /*: %1 = current supply, %2 = maximum supply */ qsTr("%1 of %2").arg(actionDialog.tok.supply || "?").arg(actionDialog.tok.maxSupply || "?")
             visible: actionDialog.mode === "mint"
         }
         BdxTextField {
             id: amount
             visible: actionDialog.mode !== "update"
-            label: actionDialog.mode === "mint" ? "Amount to mint (up to " + (actionDialog.tok.mintable || "?") + ")" : "Amount to burn"
+            label: actionDialog.mode === "mint" ? /*: %1 = largest amount that can still be minted */ qsTr("Amount to mint (up to %1)").arg(actionDialog.tok.mintable || "?") : qsTr("Amount to burn")
             suffix: actionDialog.tok.ticker || ""
             validator: RegularExpressionValidator { regularExpression: /^\d{0,20}(\.\d{0,18})?$/ }
         }
         BdxTextArea {
             id: metaEdit
             visible: actionDialog.mode === "update"
-            label: "Metadata"
+            label: qsTr("Metadata")
             minHeight: 80
         }
         BdxTextField {
             id: newOwner
             visible: actionDialog.mode === "update"
-            label: "Transfer ownership to (optional)"
-            placeholderText: "testnet address of the new owner"
+            label: qsTr("Transfer ownership to (optional)")
+            placeholderText: qsTr("testnet address of the new owner")
             monoSmall: true
-            error: text.trim().length === 0 || WalletManager.addressValid(text.trim(), page.w.netType) ? "" : "Not a valid testnet address"
+            error: text.trim().length === 0 || WalletManager.addressValid(text.trim(), page.w.netType) ? "" : qsTr("Not a valid testnet address")
         }
         Mono {
-            text: actionDialog.mode === "burn" ? "Burning removes tokens from circulation for good."
-                : actionDialog.mode === "update" ? "Handing over ownership is final: the new owner alone can then mint or update."
-                : "Minted tokens are sent to this wallet."
+            text: actionDialog.mode === "burn" ? qsTr("Burning removes tokens from circulation for good.")
+                : actionDialog.mode === "update" ? qsTr("Handing over ownership is final: the new owner alone can then mint or update.")
+                : qsTr("Minted tokens are sent to this wallet.")
             color: actionDialog.mode === "mint" ? Theme.textFaint : Theme.amber
             font.pixelSize: 11
             wrapMode: Text.WordWrap
@@ -412,9 +418,9 @@ BdxPage {
 
         footer: [
             Item { Layout.fillWidth: true },
-            BdxButton { text: "Cancel"; onClicked: actionDialog.close() },
+            BdxButton { text: qsTr("Cancel"); onClicked: actionDialog.close() },
             BdxButton {
-                text: page.w.busy ? page.w.busyText : "Review"
+                text: page.w.busy ? page.w.busyText : /*: verb, button: check the transaction before sending it */ qsTr("Review")
                 variant: "primary"
                 enabled: !page.w.busy && page.w.synchronized
                          && (actionDialog.mode === "update" ? newOwner.error.length === 0 : amount.text.length > 0)
@@ -436,15 +442,15 @@ BdxPage {
         property var tok: ({})
         title: (tok.ticker || "") + " · " + (tok.fullName || "")
         function show(t) { tok = t; open() }
-        KeyValue { key: "Supply"; keyWidth: 110; value: (infoDialog.tok.supply || "") + " " + (infoDialog.tok.ticker || "") }
-        KeyValue { key: "Max supply"; keyWidth: 110; value: (infoDialog.tok.maxSupply || "") + " " + (infoDialog.tok.ticker || "") }
-        KeyValue { key: "Decimals"; keyWidth: 110; value: String(infoDialog.tok.decimals) }
-        KeyValue { key: "Metadata"; keyWidth: 110; value: infoDialog.tok.metaInfo || ""; visible: !!infoDialog.tok.metaInfo }
-        CopyField { label: "Token ID"; value: infoDialog.tok.tokenId || "" }
-        CopyField { label: "Owner (spend public key)" + (page.isMine(infoDialog.tok.owner || "") ? " · you" : ""); value: infoDialog.tok.owner || "" }
+        KeyValue { key: qsTr("Supply"); keyWidth: 110; value: (infoDialog.tok.supply || "") + " " + (infoDialog.tok.ticker || "") }
+        KeyValue { key: qsTr("Max supply"); keyWidth: 110; value: (infoDialog.tok.maxSupply || "") + " " + (infoDialog.tok.ticker || "") }
+        KeyValue { key: qsTr("Decimals"); keyWidth: 110; value: String(infoDialog.tok.decimals) }
+        KeyValue { key: qsTr("Metadata"); keyWidth: 110; value: infoDialog.tok.metaInfo || ""; visible: !!infoDialog.tok.metaInfo }
+        CopyField { label: qsTr("Token ID"); value: infoDialog.tok.tokenId || "" }
+        CopyField { label: qsTr("Owner (spend public key)") + (page.isMine(infoDialog.tok.owner || "") ? " · " + /*: the token's owner is the user */ qsTr("you") : ""); value: infoDialog.tok.owner || "" }
         footer: [
             Item { Layout.fillWidth: true },
-            BdxButton { text: "Close"; onClicked: infoDialog.close() }
+            BdxButton { text: qsTr("Close"); onClicked: infoDialog.close() }
         ]
     }
 }

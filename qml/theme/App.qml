@@ -41,6 +41,13 @@ QtObject {
         settings.recentWallets = list.slice(0, 10)
     }
 
+    // --- biometrics ------------------------------------------------------------------------------
+    // The name of the unlock method: standing alone or starting a label, and inside a sentence.
+    readonly property string biometricLabel: Security.biometricName === "Fingerprint" ? qsTr("Fingerprint") : Security.biometricName
+    readonly property string biometricWord: Security.biometricName === "Fingerprint"
+        //: in the middle of a sentence, e.g. Use fingerprint
+        ? qsTr("fingerprint") : Security.biometricName
+
     // --- settings --------------------------------------------------------------------------------
     // Appearance: Theme follows the saved choice.
     property Binding _themeBinding: Binding { target: Theme; property: "mode"; value: app.settings.theme }
@@ -94,7 +101,7 @@ QtObject {
                 app.settings.nodePassword = ""   // never left in plain text
             }
             if (!ok && Security.nodePassword.length > 0)
-                app.toast("The node's RPC password could not be saved in the system keyring. It is kept until the app closes.", "info")
+                app.toast(qsTr("The node's RPC password could not be saved in the system keyring. It is kept until the app closes."), "info")
         }
         // The keyring can answer after a wallet has already connected (its unlock prompt): log in to the node again.
         function onNodePasswordLoaded() {
@@ -179,9 +186,11 @@ QtObject {
         if (list.length === 0) {
             nodeState = ""
             if (mode === "hybrid")
-                toast(netNames[w.netType] + ": no public node; the wallet connects once the local node has synced", "info")
+                //: %1 is a network name, e.g. DEVNET
+                toast(qsTr("%1: no public node; the wallet connects once the local node has synced").arg(netNames[w.netType]), "info")
             else
-                toast("No node set for " + netNames[w.netType].toLowerCase() + ". Add one, or use a local node, in Settings › Node", "error")
+                //: %1 is a network name, e.g. devnet
+                toast(qsTr("No node set for %1. Add one, or use a local node, in Settings › Node").arg(netNames[w.netType].toLowerCase()), "error")
             return
         }
         _candidates = list
@@ -221,7 +230,7 @@ QtObject {
             return
         nodeState = "local"
         w.connectToDaemon(DaemonManager.rpcAddress, "", "", DaemonManager.ownsProcess)
-        toast("Local node synced: the wallet now uses it", "ok")
+        toast(qsTr("Local node synced: the wallet now uses it"), "ok")
     }
 
     function _useRemote(address) {
@@ -248,13 +257,14 @@ QtObject {
             if (app._candidates.length > 0) {
                 // Leaving the user's own node for a public one is worth saying.
                 if (address === app.nodeFor(app._connectNet) && app.publicNodesFor(app._connectNet).indexOf(address) < 0)
-                    app.toast(message + " · using a public node", "info")
+                    //: Follows an error message about the user's own node, after a "·"
+                    app.toast(message + " · " + qsTr("using a public node"), "info")
                 app._probeNext()
             } else if (app.nodeModeFor(app._connectNet) !== "remote") {
                 app.nodeState = ""
                 app.toast(app.nodeModeFor(app._connectNet) === "hybrid"
-                          ? "No public node answered; the wallet connects once the local node has synced"
-                          : "No public node answered. Try again, or use a local node in Settings › Node", "error")
+                          ? qsTr("No public node answered; the wallet connects once the local node has synced")
+                          : qsTr("No public node answered. Try again, or use a local node in Settings › Node"), "error")
             } else {
                 app.nodeState = ""
                 app.toast(message, "error")
@@ -280,7 +290,8 @@ QtObject {
                     app._connectRemote(w, "hybrid")   // not connectWallet(): that would start a crashing beldexd again
             } else if (w && app.nodeModeFor(w.netType) === "hybrid") {
                 // Local + remote: the wallet carries on with the remote node; only report the local failure.
-                app.toast("Local node: " + message, "error")
+                //: %1 is an error message
+                app.toast(qsTr("Local node: %1").arg(message), "error")
             }
         }
     }
@@ -301,11 +312,15 @@ QtObject {
     // Seconds left -> "about 5 min left" (empty while unknown).
     function fmtTimeLeft(s) {
         if (!(s >= 0)) return ""
-        if (s < 60) return "less than a minute left"
+        if (s < 60) return qsTr("less than a minute left")
         const m = Math.round(s / 60)
-        if (m < 60) return "about " + m + " min left"
+        //: Time left; %1 is a number of minutes
+        if (m < 60) return qsTr("about %1 min left").arg(m)
         const h = Math.floor(m / 60)
-        return "about " + h + " h" + (m % 60 ? " " + (m % 60) + " min" : "") + " left"
+        //: Time left; %1 is a number of hours, %2 of minutes
+        return m % 60 ? qsTr("about %1 h %2 min left").arg(h).arg(m % 60)
+                      /*: Time left; %1 is a number of hours */
+                      : qsTr("about %1 h left").arg(h)
     }
     function fmtHeight(h) { return Number(h).toLocaleString(Qt.locale("en_US"), "f", 0) }
     // Block height -> approx. date, using Beldex's 30 s block time.

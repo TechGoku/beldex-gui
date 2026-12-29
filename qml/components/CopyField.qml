@@ -10,6 +10,7 @@ ColumnLayout {
     property bool secret: false
     property bool revealed: !secret
     property bool wrap: true
+    onValueChanged: if (value.length === 0) revealed = !secret   // the next secret starts hidden
     property color valueColor: Theme.green
     spacing: 8
     Layout.fillWidth: true
@@ -39,12 +40,13 @@ ColumnLayout {
             BdxButton {
                 visible: root.secret
                 compact: true
-                text: root.revealed ? "Hide" : "Show"
+                //: Button that hides or shows a secret
+                text: root.revealed ? qsTr("Hide") : qsTr("Show")
                 onClicked: root.revealed = !root.revealed
             }
             BdxButton {
                 compact: true
-                text: copied.running ? "Copied" : "Copy"
+                text: copied.running ? qsTr("Copied") : qsTr("Copy")
                 variant: copied.running ? "accent" : "ghost"
                 onClicked: {
                     if (root.secret) WalletManager.copySecretToClipboard(root.value)

@@ -50,6 +50,8 @@ AbstractButton {
                 font.letterSpacing: 1.8
                 font.capitalization: Font.AllUppercase
                 renderType: Text.NativeRendering
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
             }
             Mono {
                 text: control.description

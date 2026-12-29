@@ -16,15 +16,18 @@ ColumnLayout {
 
     // Same order as the StackLayout below. Tokens exist on testnet only, so mainnet never shows that tab.
     readonly property var allPages: [
-        { id: "overview", title: "Overview" },
-        { id: "send", title: "Send" },
-        { id: "receive", title: "Receive" },
-        { id: "history", title: "History" },
-        { id: "staking", title: "Master Nodes" },
+        { id: "overview", title: qsTr("Overview") },
+        //: Tab: the page for sending coins
+        { id: "send", title: qsTr("Send") },
+        //: Tab: the page for receiving coins
+        { id: "receive", title: qsTr("Receive") },
+        { id: "history", title: qsTr("History") },
+        { id: "staking", title: qsTr("Master Nodes") },
         { id: "bns", title: "BNS" },
-        { id: "tokens", title: "Tokens" },
-        { id: "contacts", title: "Contacts" },
-        { id: "settings", title: "Settings" }
+        { id: "tokens", title: qsTr("Tokens") },
+        { id: "contacts", title: qsTr("Contacts") },
+        { id: "tools", title: qsTr("Tools") },
+        { id: "settings", title: qsTr("Settings") }
     ]
     readonly property var pages: allPages.filter(p => p.id !== "tokens" || (wallet && wallet.tokensEnabled))
 
@@ -41,12 +44,13 @@ ColumnLayout {
             spacing: 22
             Row {
                 spacing: 8
-                Mono { text: "Balance:"; color: Theme.textDim; font.pixelSize: 11 }
+                Mono { text: qsTr("Balance:"); color: Theme.textDim; font.pixelSize: 11 }
                 Mono { text: shell.wallet.balanceKnown ? App.money(shell.wallet.balance) + " BDX" : "—"; color: shell.wallet.synchronized ? Theme.green : Theme.textDim; font.bold: true; font.pixelSize: 11 }
             }
             Row {
                 spacing: 8
-                Mono { text: "Height:"; color: Theme.textDim; font.pixelSize: 11 }
+                //: Block height of the network
+                Mono { text: qsTr("Height:"); color: Theme.textDim; font.pixelSize: 11 }
                 Mono { text: shell.wallet.daemonHeight > 0 ? App.fmtHeight(shell.wallet.daemonHeight) : "—"; color: Theme.green; font.bold: true; font.pixelSize: 11 }
             }
             // Gives way when the window is narrow, so the wallet and network buttons stay on screen.
@@ -65,25 +69,27 @@ ColumnLayout {
                     font.pixelSize: 11
                     elide: Text.ElideRight
                     Layout.fillWidth: true
-                    text: App.nodeState === "probing" ? "Finding a node…"
+                    text: App.nodeState === "probing" ? qsTr("Finding a node…")
                         : App.usingLocalNode && !DaemonManager.synchronized ? DaemonManager.statusText
-                        : shell.wallet.connectionStatus === 2 ? "Node version mismatch"
+                        : shell.wallet.connectionStatus === 2 ? qsTr("Node version mismatch")
                         : !shell.wallet.connected && (App.nodeModeFor(shell.wallet.netType) === "local" || App.nodeModeFor(shell.wallet.netType) === "hybrid") && DaemonManager.lastError.length > 0
-                          ? "Local node: " + DaemonManager.lastError
+                          ? /*: %1 is an error message */ qsTr("Local node: %1").arg(DaemonManager.lastError)
                         : !shell.wallet.connected ? (shell.wallet.busy ? shell.wallet.busyText
-                                                   : "Disconnected" + (App.usingLocalNode ? " · local node" : shell.wallet.daemonAddress.length ? " · " + shell.wallet.daemonAddress : ""))
-                        : shell.wallet.synchronized ? "Synced · " + (App.usingLocalNode ? "local node" : shell.wallet.daemonAddress)
+                                                   : qsTr("Disconnected") + (App.usingLocalNode ? " · " + /*: Stands alone after a "·", where a node's address could be */ qsTr("local node") : shell.wallet.daemonAddress.length ? " · " + shell.wallet.daemonAddress : ""))
+                        : shell.wallet.synchronized ? qsTr("Synced") + " · " + (App.usingLocalNode ? /*: Stands alone after a "·", where a node's address could be */ qsTr("local node") : shell.wallet.daemonAddress)
                           + (App.nodeModeFor(shell.wallet.netType) === "hybrid" && !App.usingLocalNode && DaemonManager.running
-                             ? " · local node " + (DaemonManager.synchronized ? "100" : App.percent(DaemonManager.targetHeight > 0 ? DaemonManager.syncProgress : -1, 0)) + "%" : "")
-                        : shell.wallet.restoreBeyondChain ? "Start block " + App.fmtHeight(shell.wallet.restoreHeight) + " doesn't exist yet · rescan from an earlier one in Settings"
+                             ? " · " + /*: %1 is how far the local node has synced, in percent */ qsTr("local node %1%").arg(DaemonManager.synchronized ? "100" : App.percent(DaemonManager.targetHeight > 0 ? DaemonManager.syncProgress : -1, 0)) : "")
+                        : shell.wallet.restoreBeyondChain ? /*: %1 is a block height */ qsTr("Start block %1 doesn't exist yet · rescan from an earlier one in Settings").arg(App.fmtHeight(shell.wallet.restoreHeight))
                         : shell.wallet.syncProgress < 0
                           ? (shell.wallet.daemonHeight > 0 && shell.wallet.blockHeight > shell.wallet.daemonHeight + 10
-                             ? "The node is behind this wallet · " + App.fmtHeight(shell.wallet.daemonHeight)
-                             : "Checking for new blocks" + (shell.wallet.blockHeight > 1 ? " · " + App.fmtHeight(shell.wallet.blockHeight) : "") + "…")
+                             ? qsTr("The node is behind this wallet") + " · " + App.fmtHeight(shell.wallet.daemonHeight)
+                             : shell.wallet.blockHeight > 1 ? /*: %1 is a block height */ qsTr("Checking for new blocks · %1…").arg(App.fmtHeight(shell.wallet.blockHeight))
+                             : qsTr("Checking for new blocks…"))
                         // Up to its starting block the wallet only downloads the block list; the scan comes after that.
                         : shell.wallet.blockHeight < shell.wallet.restoreHeight
-                          ? "Reading the block list" + (shell.wallet.blockHeight > 1 ? " · " + App.fmtHeight(shell.wallet.blockHeight) + " / " + App.fmtHeight(shell.wallet.restoreHeight) : "…")
-                        : "Syncing " + App.percent(shell.wallet.syncProgress, 1) + "%" + (shell.wallet.blockHeight > 1 ? " · " + App.fmtHeight(shell.wallet.blockHeight) + " / " + App.fmtHeight(shell.wallet.daemonHeight) : "")
+                          ? (shell.wallet.blockHeight > 1 ? qsTr("Reading the block list") + " · " + App.fmtHeight(shell.wallet.blockHeight) + " / " + App.fmtHeight(shell.wallet.restoreHeight)
+                             : qsTr("Reading the block list…"))
+                        : /*: %1 is a percentage */ qsTr("Syncing %1%").arg(App.percent(shell.wallet.syncProgress, 1)) + (shell.wallet.blockHeight > 1 ? " · " + App.fmtHeight(shell.wallet.blockHeight) + " / " + App.fmtHeight(shell.wallet.daemonHeight) : "")
                           + (shell.wallet.syncSecondsLeft >= 0 ? " · " + App.fmtTimeLeft(shell.wallet.syncSecondsLeft) : "")
                 }
             }
@@ -96,10 +102,10 @@ ColumnLayout {
                 color: walletChipMouse.containsMouse ? Theme.hover : "transparent"
                 border.color: Theme.borderStrong
                 Accessible.role: Accessible.ButtonMenu
-                Accessible.name: "Switch wallet"
+                Accessible.name: qsTr("Switch wallet")
                 ToolTip.visible: walletChipMouse.containsMouse
                 ToolTip.delay: 700
-                ToolTip.text: "Switch wallet · Ctrl+O"
+                ToolTip.text: qsTr("Switch wallet") + " · Ctrl+O"
                 MouseArea {
                     id: walletChipMouse
                     anchors.fill: parent
@@ -162,7 +168,7 @@ ColumnLayout {
     function navNeed(lv, count, withMore) {
         let w = 0
         for (let i = 0; i < count; ++i) w += navTabWidth(i, lv) + navSpacing
-        return w + (withMore ? moreMeasure.implicitWidth + lv.ls * 6 + lv.pad + 18 : 0)
+        return w + (withMore ? moreMeasure.implicitWidth + lv.ls * moreMeasure.text.length + lv.pad + 18 : 0)
     }
     function navRoom(lv) {
         return headerBar.width - Theme.gutter * 2 - (lv.icon ? logoIcon.implicitWidth : logoWordmark.implicitWidth)
@@ -200,7 +206,8 @@ ColumnLayout {
     Text {
         id: moreMeasure
         visible: false
-        text: "More ▾"
+        //: Tab that opens a menu with the remaining pages
+        text: qsTr("More") + " ▾"
         font.family: Theme.display
         font.pixelSize: 10
         font.weight: Font.DemiBold
@@ -248,7 +255,7 @@ ColumnLayout {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
                     Accessible.role: Accessible.Button
-                    Accessible.name: "Overview"
+                    Accessible.name: qsTr("Overview")
                     onClicked: App.go("overview")
                 }
             }
@@ -307,7 +314,7 @@ ColumnLayout {
                         objectName: "moreTab"
                         visible: shell.overflowPages.length > 0
                         // Shows the current page's name when it is one of the overflow tabs.
-                        title: (shell.overflowActive ? shell.overflowPages.find(p => p.id === App.page).title : "More") + " ▾"
+                        title: (shell.overflowActive ? shell.overflowPages.find(p => p.id === App.page).title : qsTr("More")) + " ▾"
                         active: shell.overflowActive
                         onClicked: moreMenu.popup(moreTab, 0, moreTab.height + 6)
                         BdxMenu {
@@ -331,11 +338,13 @@ ColumnLayout {
             BdxButton {
                 id: lockButton
                 compact: true
-                text: "Lock"
-                Accessible.name: "Lock the wallet"
+                //: Button (verb): locks the wallet
+                text: qsTr("Lock")
+                Accessible.name: qsTr("Lock the wallet")
                 ToolTip.visible: hovered
                 ToolTip.delay: 600
-                ToolTip.text: (Security.autoLockMinutes > 0 ? "Lock now (locks by itself after " + Security.autoLockMinutes + " min idle)" : "Lock now") + " · Ctrl+L"
+                //: %1 is a number of minutes
+                ToolTip.text: (Security.autoLockMinutes > 0 ? qsTr("Lock now (locks by itself after %1 min idle)").arg(Security.autoLockMinutes) : qsTr("Lock now")) + " · Ctrl+L"
                 onClicked: Security.lock()
             }
         }
@@ -370,7 +379,7 @@ ColumnLayout {
             onObjectRemoved: (index, object) => walletMenu.removeItem(object)
         }
         BdxMenuItem {
-            text: "No other wallets yet"
+            text: qsTr("No other wallets yet")
             enabled: false
             visible: shell.otherWallets.length === 0
             height: visible ? implicitHeight : 0
@@ -379,7 +388,7 @@ ColumnLayout {
             contentItem: Rectangle { implicitHeight: 1; color: Theme.border }
         }
         BdxMenuItem {
-            text: "Add, create or restore a wallet…"
+            text: qsTr("Add, create or restore a wallet…")
             onTriggered: WalletManager.closeWallet()   // the start screen has all of it
         }
     }
@@ -392,7 +401,8 @@ ColumnLayout {
         property bool checking: false
         property int quickRev: 0
         readonly property bool quick: Security.biometricAvailable && quickRev >= 0 && !!target.path && Security.quickUnlockEnabled(target.path)
-        title: "Switch to " + (target.name || "")
+        //: %1 is a wallet's name
+        title: qsTr("Switch to %1").arg(target.name || "")
         dialogWidth: 480
         function openFor(t) { target = t; error = ""; checking = false; switchPw.text = ""; rememberSwitch.checked = !Security.quickUnlockDeclined(t.path); open() }
         function submit() {
@@ -419,7 +429,8 @@ ColumnLayout {
 
         Mono { text: WalletManager.prettyPath(switchDialog.target.path || ""); color: Theme.green; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
         Mono {
-            text: shell.wallet.name + " is saved and closed first."
+            //: %1 is the name of the wallet that is open now
+            text: qsTr("%1 is saved and closed first.").arg(shell.wallet.name)
             color: Theme.textFaint
             font.pixelSize: 11
             wrapMode: Text.WordWrap
@@ -427,7 +438,8 @@ ColumnLayout {
         }
         BdxTextField {
             id: switchPw
-            label: switchDialog.quick ? "Password, or " + Security.biometricName.toLowerCase() : "Password"
+            //: %1 is the unlock method, e.g. fingerprint
+            label: switchDialog.quick ? qsTr("Password, or %1").arg(App.biometricWord) : qsTr("Password")
             echoMode: TextInput.Password
             enabled: !switchDialog.checking
             error: switchDialog.error
@@ -438,7 +450,10 @@ ColumnLayout {
             spacing: 12
             Layout.fillWidth: true
             BdxButton {
-                text: Security.biometricBusy ? "Waiting for " + Security.biometricName.toLowerCase() + "…" : "Use " + Security.biometricName
+                //: %1 is the unlock method, e.g. fingerprint
+                text: Security.biometricBusy ? qsTr("Waiting for %1…").arg(App.biometricWord)
+                                             /*: Button; %1 is the unlock method, e.g. Fingerprint */
+                                             : qsTr("Use %1").arg(App.biometricLabel)
                 variant: "accent"
                 enabled: !Security.biometricBusy && !switchDialog.checking
                 onClicked: { switchDialog.error = ""; Security.quickUnlock(switchDialog.target.path, "open", switchDialog.target.net >= 0 ? switchDialog.target.net : shell.wallet.netType) }
@@ -454,8 +469,10 @@ ColumnLayout {
         BdxSwitch {
             id: rememberSwitch
             visible: Security.biometricAvailable && !switchDialog.quick
-            text: "Use " + Security.biometricName.toLowerCase() + " next time"
-            description: "Keeps this wallet's password in the system keyring and asks for " + Security.biometricName.toLowerCase() + " instead."
+            //: %1 is the unlock method, e.g. fingerprint
+            text: qsTr("Use %1 next time").arg(App.biometricWord)
+            //: %1 is the unlock method, e.g. fingerprint
+            description: qsTr("Keeps this wallet's password in the system keyring and asks for %1 instead.").arg(App.biometricWord)
             Layout.fillWidth: true
             onToggled: Security.setQuickUnlockDeclined(switchDialog.target.path, !checked)
         }
@@ -470,9 +487,9 @@ ColumnLayout {
         }
         footer: [
             Item { Layout.fillWidth: true },
-            BdxButton { text: "Cancel"; onClicked: switchDialog.close() },
+            BdxButton { text: qsTr("Cancel"); onClicked: switchDialog.close() },
             BdxButton {
-                text: switchDialog.checking ? "Checking…" : "Switch"
+                text: switchDialog.checking ? qsTr("Checking…") : /*: Button (verb): opens the other wallet */ qsTr("Switch")
                 variant: "primary"
                 enabled: !switchDialog.checking && (switchPw.text.length > 0 || (switchDialog.quick && !Security.biometricBusy))
                 onClicked: switchDialog.submit()
@@ -557,6 +574,7 @@ ColumnLayout {
         LazyPage { pageId: "bns"; sourceComponent: Component { BnsPage {} } }
         LazyPage { pageId: "tokens"; allowed: shell.wallet && shell.wallet.tokensEnabled; sourceComponent: Component { TokensPage {} } }
         LazyPage { pageId: "contacts"; sourceComponent: Component { ContactsPage {} } }
+        LazyPage { pageId: "tools"; sourceComponent: Component { ToolsPage {} } }
         LazyPage { pageId: "settings"; sourceComponent: Component { SettingsPage {} } }
     }
 

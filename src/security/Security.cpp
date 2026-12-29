@@ -222,7 +222,8 @@ QVariantMap Security::passwordStrength(const QString &password) const
         bits = std::min(bits, 12.0);
 
     const int score = bits < 28 ? 0 : bits < 40 ? 1 : bits < 60 ? 2 : bits < 80 ? 3 : 4;
-    static const char *labels[] = {"Very weak", "Weak", "Fair", "Strong", "Very strong"};
+    //: how strong a password is
+    static const char *labels[] = {QT_TR_NOOP("Very weak"), QT_TR_NOOP("Weak"), QT_TR_NOOP("Fair"), QT_TR_NOOP("Strong"), QT_TR_NOOP("Very strong")};
     QString hint;
     if (len == 0)
         hint.clear();  // the screen around it says what the password is for

@@ -1,5 +1,6 @@
 // Copyright (c) 2026, The Beldex Project
 // SPDX-License-Identifier: BSD-3-Clause
+#include "CoreMessages.h"
 #include "WalletManager.h"
 
 #include "Wallet.h"
@@ -126,7 +127,7 @@ void WalletManager::runOpen(const QString &busyText, Factory f, bool captureSeed
                 if (!e.isEmpty())
                     r.error += QLatin1String(" · ") + e;
             }
-            emit walletError(r.error);
+            emit walletError(bdx::coreText(r.error));
             return;
         }
         m_newSeed = r.seed;

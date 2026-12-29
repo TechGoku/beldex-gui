@@ -29,6 +29,9 @@ ColumnLayout {
         font.pixelSize: 11
         visible: text.length > 0
         Layout.fillWidth: true
-        elide: Text.ElideMiddle
+        // A sentence goes on in a second line; an address or a path is shortened in its middle.
+        readonly property bool longWord: /\S{40,}/.test(text)
+        wrapMode: longWord ? Text.NoWrap : Text.WordWrap
+        elide: longWord ? Text.ElideMiddle : Text.ElideNone
     }
 }

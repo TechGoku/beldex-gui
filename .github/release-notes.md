@@ -14,7 +14,23 @@ Native desktop wallet for **Beldex (BDX)**, built with Qt 6 / QML and Beldex cor
 
 Each package includes the wallet and `beldexd`, which the wallet can run as a local node. Verify your download against `SHA256SUMS.txt`.
 
-### New in 0.1.5
+### New in 0.1.6
+
+- **Important fix: "Send all" sent only part of the balance** when the coins were on several addresses: it used one of them, picked at random. No coins were lost. It now takes all of them, and sends to the address you typed (before, BDX always went back to this wallet)
+- **Fixed: the wallet could stop reacting during a long first sync** until the sync had finished
+- **Six languages:** English, German, Spanish, French, Brazilian Portuguese and Russian, in Settings › Appearance and on the start screen. The translations have not been read by native speakers yet; corrections are welcome
+- **Register your own master node** with the command from your node's `prepare_registration`
+- **New Tools page:** proofs of payment, sender and balance; key images; view-only copies and signing payments on an offline computer; freezing or sending single coins; BNS lookup; encrypted seed and more
+- **Time-locked payments** (Send › Time lock): nobody can spend the coins before the block you choose. This can't be undone
+- **Sign files and check signed files**, compatible with Beldex's command line wallet
+- Burn coins (Tools › Coins), and a description for each wallet (Settings)
+- **Cheaper normal payments:** a payment that isn't Flash now costs about a third of the Flash fee
+- Sending no longer downloads the same large list from the node several times
+- Fixed: a view-only wallet refused its right password on the lock screen; a view-only copy could not be made of a wallet with transactions
+
+The new features were tested with real transactions on a private test chain, not yet with real BDX: start with a small amount.
+
+### Earlier: 0.1.5
 
 - **Important fix for rescans:** closing the app during a rescan could make the wallet skip blocks, so payments in them didn't show (the coins themselves were safe). If a balance looks too low after you closed the app during a rescan, run Settings › Rescan… again
 - Rescans asked for while the node is still syncing now wait for it, also after closing the app; a finished rescan's starting block is kept; a starting block beyond the end of the chain is refused

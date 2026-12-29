@@ -8,6 +8,7 @@
 
 #include "EngineCommon.h"
 #include "WalletEngine.h"
+#include "libwalletqt/Amount.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -22,6 +23,7 @@
 #include <QMutex>
 #include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QSet>
 
 #include <algorithm>
 #include <atomic>
@@ -113,7 +115,8 @@ public:
         return fn(*this, flash);
     }
     QString m_error;
-    quint64 m_amount = 0, m_fee = 0;
+    quint64 unlockHeight() const override { return m_unlock; }
+    quint64 m_amount = 0, m_fee = 0, m_unlock = 0;
     QString m_txid;
     CommitFn m_commit;
 };
@@ -543,6 +546,71 @@ public:
         };
         return tx;
     }
+    QVariantMap tool(const QString &op, const QVariantMap &a) override
+    {
+        if (op == QLatin1String("coins")) {
+            QVariantList out;
+            for (int i = 0; i < 5; ++i) {
+                const QString ki = QString(64, QLatin1Char("0123456789"[i + 1]));
+                out << QVariantMap{{"keyImage", ki}, {"txid", QString(64, QLatin1Char("abcdef"[i]))}, {"tokenId", QString()}, {"atomic", QString::number((i + 1) * 1250000000ULL)},
+                                   {"amount", formatAtomic((i + 1) * 1250000000ULL, 4)}, {"height", std::max(0.0, double(daemonHeight()) - 400.0 * (i + 1))},
+                                   {"account", 0}, {"index", i % 2}, {"unlocked", i != 0}, {"frozen", m_frozen.contains(ki)}};
+            }
+            return {{"coins", out}};
+        }
+        if (op == QLatin1String("freeze")) {
+            const QString ki = a.value("keyImage").toString();
+            if (a.value("on").toBool()) m_frozen.insert(ki);
+            else m_frozen.remove(ki);
+            return {};
+        }
+        if (op.startsWith(QLatin1String("check"))) return {{"good", a.value("proof").toString().startsWith("Demo")}, {"received", "12.50"}, {"total", "7,492.32"}, {"spent", "0.00"}, {"confirmations", 812.0}, {"inPool", false}};
+        if (op.endsWith(QLatin1String("Proof"))) return {{"proof", QStringLiteral("DemoProofV2") + QString(96, QLatin1Char('x'))}};
+        if (op == QLatin1String("loadUnsigned")) return {{"amount", "12.50"}, {"fee", "0.0088"}, {"count", 1}, {"to", QVariantList{QVariantMap{{"address", m_primary}, {"amount", "12.50"}}}}};
+        if (op == QLatin1String("integrated")) return {{"address", m_primary + "demo"}, {"paymentId", "0123456789abcdef"}};
+        if (op == QLatin1String("encryptedSeed")) return {{"seed", "demo words only"}};
+        if (op == QLatin1String("signFile")) return {{"signature", "SigV1Demo"}, {"address", m_primary}, {"size", 10.0}};
+        if (op == QLatin1String("verifyFile")) return {{"good", a.value("signature").toString().trimmed() == QLatin1String("SigV1Demo")}, {"size", 10.0}};
+        if (op == QLatin1String("signAs")) return {{"signature", "SigDemo"}};
+        if (op == QLatin1String("bnsLookup")) return {{"found", a.value("name").toString() == "demo.bdx"}, {"name", "demo.bdx"}, {"owner", m_primary}, {"wallet", m_primary}, {"bchat", ""}, {"belnet", ""}, {"eth", ""}, {"backupOwner", ""}, {"expirationHeight", double(daemonHeight() + 800000)}};
+        if (op == QLatin1String("ring")) return {{"rings", QVariantList{}}};
+        if (op == QLatin1String("importKeyImages")) return {{"height", double(daemonHeight())}, {"spent", "10.00"}, {"unspent", "7,492.32"}};
+        return {};
+    }
+    std::unique_ptr<IPendingTx> toolTransaction(const QString &op, const QVariantMap &a, uint32_t priority, quint32 account) override
+    {
+        const quint64 fee = estimateFee(priority, 1);
+        if (op == QLatin1String("locked")) {
+            const QStringList to = a.value("addresses").toStringList();
+            const QVariantList amounts = a.value("amounts").toList();
+            quint64 sum = 0;
+            for (const auto &v : amounts)
+                sum += v.toULongLong();
+            if (amounts.isEmpty())
+                sum = unlockedBalance(account) > fee ? unlockedBalance(account) - fee : 0;
+            if (sum == 0 || sum + fee > unlockedBalance(account))
+                return std::make_unique<MockPendingTx>(QStringLiteral("not enough unlocked money"));
+            auto tx = outgoing(sum, fee, account, to, TxRecord::Kind::Transfer);
+            static_cast<MockPendingTx *>(tx.get())->m_unlock = daemonHeight() + a.value("blocks").toULongLong();
+            return tx;
+        }
+        if (op == QLatin1String("burn")) {
+            const quint64 amount = a.value("atomic").toULongLong() ? a.value("atomic").toULongLong() : 1250000000ULL;
+            if (amount + fee > unlockedBalance(account))
+                return std::make_unique<MockPendingTx>(QStringLiteral("not enough unlocked money"));
+            return outgoing(amount, fee, account, {}, TxRecord::Kind::Burn);
+        }
+        return outgoing(1250000000ULL, estimateFee(priority, 1), account, {a.value("address").toString()}, TxRecord::Kind::Transfer);
+    }
+    std::unique_ptr<IPendingTx> registerMasterNode(const QString &command) override
+    {
+        // register_master_node <operator cut> <address> <portion> [...] <expiry> <node key> <signature>
+        const QStringList a = command.simplified().split(QLatin1Char(' '));
+        if (a.size() < 7)
+            return std::make_unique<MockPendingTx>(QStringLiteral("Incomplete registration command"));
+        const double share = a[3].toDouble() / 18446744073709551612.0;
+        return stake(a[a.size() - 2], quint64(share * 10000.0) * kAtomicPerBdx);
+    }
     StakeUnlockResult canRequestStakeUnlock(const QString &mnKey) override
     {
         StakeUnlockResult r;
@@ -744,6 +812,7 @@ private:
             tx.rec.timestamp = QDateTime::currentDateTime();
             tx.rec.account = account;
             tx.rec.destinations = dests;
+            tx.rec.unlockTime = t.m_unlock;
             if (kind == TxRecord::Kind::Stake) {
                 tx.rec.amount = 0;  // a stake is a transfer to yourself that gets locked
             }
@@ -780,6 +849,7 @@ private:
             tx.rec.timestamp = QDateTime::currentDateTime();
             tx.rec.account = account;
             tx.rec.destinations = dests;
+            tx.rec.unlockTime = t.m_unlock;
             tx.rec.tokenId = tokenId;
             m_txs.push_back(tx);
             if (m_listener)
@@ -943,6 +1013,7 @@ private:
     QHash<QString, QString> m_attrs;
     std::vector<MockTx> m_txs;
     std::vector<StakeRecord> m_stakes;
+    QSet<QString> m_frozen;
     std::vector<BnsRecord> m_bns;
     quint64 m_lockedByStake = 0;
     QHash<QString, TokenInfo> m_tokens;                    // demo token registry

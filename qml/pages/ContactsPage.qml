@@ -13,8 +13,8 @@ BdxPage {
         function onError() { page.adding = false }
     }
 
-    title: "Contacts"
-    subtitle: "Saved addresses. Stored encrypted inside this wallet file."
+    title: qsTr("Contacts")
+    subtitle: qsTr("Saved addresses. Stored encrypted inside this wallet file.")
 
     GridLayout {
         Layout.fillWidth: true
@@ -23,8 +23,9 @@ BdxPage {
         rowSpacing: 22
 
         Panel {
-            title: "Address book"
-            note: page.w.addressBook.length + " saved"
+            title: qsTr("Address book")
+            //: %n is the number of saved contacts
+            note: qsTr("%n saved", "", page.w.addressBook.length)
             contentPadding: 0
             spacing: 0
             Layout.fillWidth: true
@@ -47,15 +48,15 @@ BdxPage {
                         spacing: 14
                         Mono { text: c.modelData.description || "—"; font.bold: true; Layout.preferredWidth: 180; elide: Text.ElideRight }
                         Mono { text: c.modelData.address; color: Theme.green; elide: Text.ElideMiddle; Layout.fillWidth: true }
-                        BdxButton { compact: true; text: "Send"; variant: "accent"; onClicked: App.go("send", { address: c.modelData.address }) }
-                        BdxButton { compact: true; text: "Copy"; onClicked: { WalletManager.copyToClipboard(c.modelData.address); App.toast("Address copied", "ok") } }
-                        BdxButton { compact: true; text: "Delete"; variant: "danger"; onClicked: page.w.deleteAddressBookEntry(c.modelData.rowId) }
+                        BdxButton { compact: true; text: /*: Button: send coins to this contact */ qsTr("Send"); variant: "accent"; onClicked: App.go("send", { address: c.modelData.address }) }
+                        BdxButton { compact: true; text: /*: Button: copy the address */ qsTr("Copy"); onClicked: { WalletManager.copyToClipboard(c.modelData.address); App.toast(qsTr("Address copied"), "ok") } }
+                        BdxButton { compact: true; text: /*: Button: delete this contact */ qsTr("Delete"); variant: "danger"; onClicked: page.w.deleteAddressBookEntry(c.modelData.rowId) }
                     }
                 }
             }
             Mono {
                 visible: page.w.addressBook.length === 0
-                text: "No contacts yet."
+                text: qsTr("No contacts yet.")
                 color: Theme.textFaint
                 font.italic: true
                 Layout.margins: Theme.pad
@@ -63,20 +64,21 @@ BdxPage {
         }
 
         Panel {
-            title: "Add contact"
+            title: qsTr("Add contact")
             Layout.preferredWidth: page.wide ? 400 : -1
             Layout.fillWidth: !page.wide
             Layout.alignment: Qt.AlignTop
-            BdxTextField { id: name; label: "Name"; placeholderText: "Alice" }
+            BdxTextField { id: name; label: /*: The contact's name */ qsTr("Name"); placeholderText: "Alice" }
             BdxTextField {
                 id: addr
-                label: "Address"
+                label: qsTr("Address")
                 placeholderText: "bx…"
                 monoSmall: true
-                error: text.length > 0 && !WalletManager.addressValid(text, page.w.netType) ? "Not a valid " + page.w.netName.toLowerCase() + " address" : ""
+                //: %1 is a network name in lower case, e.g. mainnet
+                error: text.length > 0 && !WalletManager.addressValid(text, page.w.netType) ? qsTr("Not a valid %1 address").arg(page.w.netName.toLowerCase()) : ""
             }
             BdxButton {
-                text: "Save contact"
+                text: qsTr("Save contact")
                 variant: "primary"
                 Layout.fillWidth: true
                 enabled: name.text.length > 0 && WalletManager.addressValid(addr.text, page.w.netType)

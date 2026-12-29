@@ -44,6 +44,8 @@ Rectangle {
                 font.capitalization: Font.AllUppercase
                 renderType: Text.NativeRendering
                 Layout.fillWidth: true
+                wrapMode: Text.WordWrap   // some languages need a second line
+                maximumLineCount: 2
                 elide: Text.ElideRight
             }
             // The note is the first thing to go when the header is narrow, so the title is not cut short.

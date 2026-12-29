@@ -20,7 +20,7 @@ BdxPage {
         secrets = ({})
         gc()
     }
-    Timer { interval: 60000; running: page.secretsShown; onTriggered: { page.hideSecrets(); App.toast("Seed and keys hidden", "info") } }
+    Timer { interval: 60000; running: page.secretsShown; onTriggered: { page.hideSecrets(); App.toast(qsTr("Seed and keys hidden"), "info") } }
     Connections {
         target: Security
         function onLockedChanged() { if (Security.locked) page.hideSecrets() }
@@ -28,11 +28,13 @@ BdxPage {
             page.quickRev++
             if (!page.visible) return
             if (message.length) App.toast(message, "error")
-            else if (page.w && path === page.w.path) App.toast(enabled ? "This wallet now opens with " + Security.biometricName.toLowerCase() : "Opening with " + Security.biometricName.toLowerCase() + " is off", "ok")
+            else if (page.w && path === page.w.path) App.toast(enabled ? /*: %1 is the biometric method, e.g. fingerprint */ qsTr("This wallet now opens with %1").arg(App.biometricWord)
+                                                                                     /*: %1 is the biometric method, e.g. fingerprint */
+                                                                                     : qsTr("Opening with %1 is off").arg(App.biometricWord), "ok")
         }
     }
 
-    title: "Settings"
+    title: qsTr("Settings")
     subtitle: w ? WalletManager.prettyPath(w.path) : ""
 
     GridLayout {
@@ -47,10 +49,11 @@ BdxPage {
             spacing: 22
 
             Panel {
-                title: "Node"
-                note: App.usingLocalNode ? (DaemonManager.starting ? "local node starting" : !DaemonManager.running ? "local node stopped"
-                                            : DaemonManager.synchronized ? "local node" : "local node syncing")
-                    : App.nodeState === "probing" ? "finding a node…" : page.w.connected ? "connected" : App.connecting ? "connecting…" : "disconnected"
+                title: qsTr("Node")
+                //: State of the node connection, shown small beside the title "Node"
+                note: App.usingLocalNode ? (DaemonManager.starting ? qsTr("local node starting") : !DaemonManager.running ? qsTr("local node stopped")
+                                            : DaemonManager.synchronized ? qsTr("local node") : qsTr("local node syncing"))
+                    : App.nodeState === "probing" ? qsTr("finding a node…") : page.w.connected ? qsTr("connected") : App.connecting ? qsTr("connecting…") : qsTr("disconnected")
                 Layout.fillWidth: true
 
                 readonly property int net: page.w.netType
@@ -58,10 +61,10 @@ BdxPage {
 
                 Mono {
                     text: ({
-                        "auto": "Auto: your node if you set one, otherwise a public node. Nothing runs on this computer.",
-                        "remote": "Remote: only the node you set below.",
-                        "local": "Local: runs beldexd on this computer and waits for it to sync. Best privacy; the first sync takes hours.",
-                        "hybrid": "Local + remote: runs beldexd on this computer, uses a remote node while it syncs, then switches to it."
+                        "auto": qsTr("Auto: your node if you set one, otherwise a public node. Nothing runs on this computer."),
+                        "remote": qsTr("Remote: only the node you set below."),
+                        "local": qsTr("Local: runs beldexd on this computer and waits for it to sync. Best privacy; the first sync takes hours."),
+                        "hybrid": qsTr("Local + remote: runs beldexd on this computer, uses a remote node while it syncs, then switches to it.")
                     })[App.nodeModeFor(page.w.netType)] || ""
                     color: Theme.textDim
                     font.pixelSize: 11
@@ -70,8 +73,9 @@ BdxPage {
                 }
                 ChipGroup {
                     current: App.nodeModeFor(page.w.netType)
-                    model: [{ value: "auto", label: "Auto" }, { value: "remote", label: "Remote" },
-                            { value: "local", label: "Local" }, { value: "hybrid", label: "Local + remote" }]
+                    //: Node mode: chosen automatically
+                    model: [{ value: "auto", label: qsTr("Auto") }, { value: "remote", label: qsTr("Remote") },
+                            { value: "local", label: qsTr("Local") }, { value: "hybrid", label: qsTr("Local + remote") }]
                     // Takes effect at once (and stops a local node this app runs if the new mode has none).
                     onPicked: v => { App.setNodeModeFor(page.w.netType, v); App.connectWallet() }
                 }
@@ -85,7 +89,7 @@ BdxPage {
                         visible: App.publicNodesFor(page.w.netType).length > 0
                         spacing: 8
                         Layout.fillWidth: true
-                        Caption { text: "Public remote nodes" }
+                        Caption { text: qsTr("Public remote nodes") }
                         Flow {
                             Layout.fillWidth: true
                             Layout.preferredWidth: 1   // wraps to the width it gets instead of asking for one long row
@@ -104,7 +108,8 @@ BdxPage {
                     }
                     Mono {
                         visible: App.publicNodesFor(page.w.netType).length === 0
-                        text: "There is no public " + page.w.netName.toLowerCase() + " node. Enter one you know, or use a local node."
+                        //: %1 is a network name in lower case, e.g. testnet
+                        text: qsTr("There is no public %1 node. Enter one you know, or use a local node.").arg(page.w.netName.toLowerCase())
                         color: Theme.amber
                         font.pixelSize: 11
                         wrapMode: Text.WordWrap
@@ -112,29 +117,29 @@ BdxPage {
                     }
                     BdxTextField {
                         id: nodeField
-                        label: "Node address (host:port)"
+                        label: qsTr("Node address (host:port)")
                         text: App.nodeFor(page.w.netType)
                         placeholderText: page.w.netType === 1 ? "host:29091" : "host:19091"
-                        help: "Use https://host:port for a node that serves TLS. Login and \"trusted\" are only sent to this node, never to a public fallback."
+                        help: qsTr("Use https://host:port for a node that serves TLS. Login and \"trusted\" are only sent to this node, never to a public fallback.")
                     }
                     RowLayout {
                         spacing: 12
                         Layout.fillWidth: true
-                        BdxTextField { id: nodeUser; label: "RPC login (optional)"; text: App.settings.nodeUser; Layout.fillWidth: true }
+                        BdxTextField { id: nodeUser; label: qsTr("RPC login (optional)"); text: App.settings.nodeUser; Layout.fillWidth: true }
                         BdxTextField {
                             id: nodePass
-                            label: "RPC password"
+                            label: qsTr("RPC password")
                             text: Security.nodePassword
                             echoMode: TextInput.Password
-                            help: !Security.capabilitiesKnown ? "Checking the system keyring…" : Security.nodePasswordPersistent ? "Kept in the system keyring, not in the settings file."
-                                                                  : "No system keyring found: kept only until the app closes."
+                            help: !Security.capabilitiesKnown ? qsTr("Checking the system keyring…") : Security.nodePasswordPersistent ? qsTr("Kept in the system keyring, not in the settings file.")
+                                                                  : qsTr("No system keyring found: kept only until the app closes.")
                             Layout.fillWidth: true
                         }
                     }
                     BdxSwitch {
                         id: trusted
-                        text: "Trusted node"
-                        description: "Only enable for a node you run yourself: the wallet then trusts it for some privacy-sensitive requests."
+                        text: qsTr("Trusted node")
+                        description: qsTr("Only enable for a node you run yourself: the wallet then trusts it for some privacy-sensitive requests.")
                         checked: App.settings.nodeTrusted
                         Layout.fillWidth: true
                     }
@@ -155,14 +160,15 @@ BdxPage {
                                  : DaemonManager.starting ? Theme.amber : Theme.textFaint
                         }
                         Mono {
-                            text: DaemonManager.statusText + (DaemonManager.running && !DaemonManager.ownsProcess ? " (started outside the app)" : "")
+                            text: DaemonManager.statusText + (DaemonManager.running && !DaemonManager.ownsProcess ? " " + qsTr("(started outside the app)") : "")
                             color: Theme.text
                             Layout.fillWidth: true
                             wrapMode: Text.WordWrap
                         }
                         BdxButton {
                             compact: true
-                            text: DaemonManager.running || DaemonManager.starting ? "Stop" : "Start"
+                            //: Buttons: stop or start the local node
+                            text: DaemonManager.running || DaemonManager.starting ? qsTr("Stop") : qsTr("Start")
                             variant: DaemonManager.running || DaemonManager.starting ? "danger" : "accent"
                             enabled: DaemonManager.ownsProcess || !DaemonManager.running
                             onClicked: {
@@ -188,39 +194,40 @@ BdxPage {
                     }
                     BdxTextField {
                         id: daemonPath
-                        label: "beldexd program"
+                        label: qsTr("beldexd program")
                         text: App.settings.daemonPath.length ? App.settings.daemonPath : DaemonManager.binaryPath
-                        placeholderText: "path to beldexd"
+                        placeholderText: qsTr("path to beldexd")
                         monoSmall: true
-                        error: !DaemonManager.binaryFound && text.length === 0 ? "beldexd not found — run scripts/build-beldex-core.sh" : ""
+                        error: !DaemonManager.binaryFound && text.length === 0 ? qsTr("beldexd not found — run scripts/build-beldex-core.sh") : ""
                     }
                     BdxTextField {
                         id: dataDir
-                        label: "Blockchain folder"
+                        label: qsTr("Blockchain folder")
                         text: App.settings.daemonDataDir
                         placeholderText: WalletManager.prettyPath(DaemonManager.defaultDataDir(page.w.netType))
                         monoSmall: true
-                        help: page.w.netType === 0 ? "Mainnet needs about 45 GB (less when pruned) and several hours for the first sync."
-                                                   : "Testnet is small; the first sync takes minutes to an hour."
+                        help: page.w.netType === 0 ? qsTr("Mainnet needs about 45 GB (less when pruned) and several hours for the first sync.")
+                                                   : qsTr("Testnet is small; the first sync takes minutes to an hour.")
                     }
                     BdxTextField {
                         id: peers
                         visible: page.w.netType === 1
-                        label: "Testnet peers (host:port, comma separated)"
+                        label: qsTr("Testnet peers (host:port, comma separated)")
                         text: App.settings.testnetPeers
                         placeholderText: "1.2.3.4:29090"
                         monoSmall: true
-                        help: "Used in addition to the built-in testnet seed nodes."
+                        help: qsTr("Used in addition to the built-in testnet seed nodes.")
                     }
                     BdxSwitch {
                         id: prune
-                        text: "Prune blockchain"
-                        description: "Keeps about a third of the chain data. Your wallet works the same."
+                        text: qsTr("Prune blockchain")
+                        description: qsTr("Keeps about a third of the chain data. Your wallet works the same.")
                         checked: App.settings.daemonPrune
                         Layout.fillWidth: true
                     }
                     Mono {
-                        text: "Log: " + WalletManager.prettyPath(DaemonManager.logPath)
+                        //: %1 is the path of the log file
+                        text: qsTr("Log: %1").arg(WalletManager.prettyPath(DaemonManager.logPath))
                         color: Theme.textFaint
                         font.pixelSize: 10
                         wrapMode: Text.WrapAnywhere
@@ -231,7 +238,8 @@ BdxPage {
                 RowLayout {
                     Item { Layout.fillWidth: true }
                     BdxButton {
-                        text: "Save & connect"
+                        //: Button: save the node settings and connect to the node
+                        text: qsTr("Save & connect")
                         variant: "primary"
                         onClicked: {
                             const net = page.w.netType
@@ -254,25 +262,27 @@ BdxPage {
             }
 
             Panel {
-                title: "Sign / verify message"
+                title: qsTr("Sign / verify message")
                 Layout.fillWidth: true
-                BdxTextArea { id: msg; label: "Message"; minHeight: 70 }
+                Mono { text: qsTr("For whole files: Tools › Sign files."); color: Theme.textFaint; font.pixelSize: 11 }
+                BdxTextArea { id: msg; label: qsTr("Message"); minHeight: 70 }
                 RowLayout {
                     spacing: 10
                     BdxButton {
-                        text: "Sign with this wallet"
+                        text: qsTr("Sign with this wallet")
                         variant: "accent"
                         enabled: msg.text.length > 0 && !page.w.watchOnly   // a view-only wallet has no key to sign with
                         onClicked: page.w.requestSignMessage(msg.text)
                     }
                     Item { Layout.fillWidth: true }
                 }
-                BdxTextField { id: signer; label: "Signer address"; monoSmall: true }
-                BdxTextField { id: sig; label: "Signature"; monoSmall: true }
+                BdxTextField { id: signer; label: qsTr("Signer address"); monoSmall: true }
+                BdxTextField { id: sig; label: qsTr("Signature"); monoSmall: true }
                 RowLayout {
                     Item { Layout.fillWidth: true }
                     BdxButton {
-                        text: "Verify"
+                        //: Button: check the signature
+                        text: qsTr("Verify")
                         enabled: msg.text.length > 0 && sig.text.length > 0 && signer.text.length > 0
                         onClicked: page.w.requestVerifyMessage(msg.text, signer.text, sig.text)
                     }
@@ -287,12 +297,33 @@ BdxPage {
             spacing: 22
 
             Panel {
-                title: "Wallet"
+                title: qsTr("Wallet")
                 Layout.fillWidth: true
-                KeyValue { key: "Name"; keyWidth: 170; value: page.w.name }
-                KeyValue { key: "Network"; keyWidth: 170; value: page.w.netName }
-                KeyValue { key: "Restore height"; keyWidth: 170; value: App.fmtHeight(page.w.restoreHeight) }
-                KeyValue { key: "Type"; keyWidth: 170; value: page.w.watchOnly ? "view-only" : "full (can spend)" }
+                //: Name of the wallet
+                KeyValue { key: qsTr("Name"); keyWidth: 170; value: page.w.name }
+                KeyValue { key: qsTr("Network"); keyWidth: 170; value: page.w.netName }
+                //: Block number the wallet was restored from
+                KeyValue { key: qsTr("Restore height"); keyWidth: 170; value: App.fmtHeight(page.w.restoreHeight) }
+                //: Kind of wallet: view-only or full
+                KeyValue { key: qsTr("Type"); keyWidth: 170; value: page.w.watchOnly ? qsTr("view-only") : qsTr("full (can spend)") }
+                BdxTextField {
+                    id: descr
+                    objectName: "walletDescription"
+                    label: qsTr("Description")
+                    placeholderText: qsTr("e.g. savings, shop, node rewards")
+                    field.maximumLength: 200
+                    readonly property string saved: page.w ? page.w.description : ""
+                    onSavedChanged: text = saved   // also when another wallet is opened
+                    Component.onCompleted: text = saved
+                    onAccepted: page.w.description = text
+                    trailing: BdxButton {
+                        compact: true
+                        //: Button: save the description
+                        text: qsTr("Save")
+                        enabled: descr.text.trim() !== page.w.description
+                        onClicked: page.w.description = descr.text
+                    }
+                }
 
                 Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
 
@@ -302,21 +333,21 @@ BdxPage {
                     Layout.preferredWidth: 1   // wraps to the width it gets instead of asking for one long row
                     spacing: 8
                     BdxButton {
-                        text: "Switch network"
+                        text: qsTr("Switch network")
                         visible: WalletManager.showTestNetworks
                         onClicked: App.switchNetwork()
                     }
                     BdxButton {
-                        text: "Show seed & keys"
+                        text: qsTr("Show seed & keys")
                         variant: "accent"
-                        onClicked: App.askPassword("Your seed gives full control of your funds. Make sure nobody can see your screen.",
+                        onClicked: App.askPassword(qsTr("Your seed gives full control of your funds. Make sure nobody can see your screen."),
                                                    pw => page.w.requestSecrets(pw))
                     }
-                    BdxButton { text: "Change password"; onClicked: pwDialog.open() }
-                    BdxButton { text: "Rescan…"; onClicked: rescanDialog.open() }
-                    BdxButton { text: "Close wallet"; variant: "danger"; onClicked: WalletManager.closeWallet() }
+                    BdxButton { text: qsTr("Change password"); onClicked: pwDialog.open() }
+                    BdxButton { text: qsTr("Rescan…"); onClicked: rescanDialog.open() }
+                    BdxButton { text: qsTr("Close wallet"); variant: "danger"; onClicked: WalletManager.closeWallet() }
                     BdxButton {
-                        text: "Delete wallet…"
+                        text: qsTr("Delete wallet…")
                         variant: "danger"
                         onClicked: { App.deletePath = page.w.path; WalletManager.closeWallet() }  // confirmed on the wallet list
                     }
@@ -328,53 +359,54 @@ BdxPage {
                     Layout.fillWidth: true
                     Mono {
                         visible: !page.secrets.seed
-                        text: page.w.watchOnly ? "A view-only wallet has no seed and no secret spend key."
-                                               : "This wallet was restored from its keys, so it has no seed. Keep both secret keys."
+                        text: page.w.watchOnly ? qsTr("A view-only wallet has no seed and no secret spend key.")
+                                               : qsTr("This wallet was restored from its keys, so it has no seed. Keep both secret keys.")
                         color: Theme.amber
                         font.pixelSize: 11
                         wrapMode: Text.WordWrap
                         Layout.fillWidth: true
                     }
-                    CopyField { visible: !!page.secrets.seed; label: "Mnemonic seed" + (page.secrets.seedLanguage ? " (" + page.secrets.seedLanguage + ")" : ""); value: page.secrets.seed || ""; secret: true; valueColor: Theme.amber }
-                    CopyField { label: "Secret view key"; value: page.secrets.secretViewKey || ""; secret: true }
-                    CopyField { label: "Public view key"; value: page.secrets.publicViewKey || "" }
-                    CopyField { visible: !page.w.watchOnly; label: "Secret spend key"; value: page.secrets.secretSpendKey || ""; secret: true; valueColor: Theme.amber }
-                    CopyField { label: "Public spend key"; value: page.secrets.publicSpendKey || "" }
-                    BdxButton { text: "Hide secrets"; onClicked: page.hideSecrets() }
+                    CopyField { visible: !!page.secrets.seed; label: page.secrets.seedLanguage ? /*: %1 is the language of the seed words */ qsTr("Mnemonic seed (%1)").arg(page.secrets.seedLanguage) : qsTr("Mnemonic seed"); value: page.secrets.seed || ""; secret: true; valueColor: Theme.amber }
+                    CopyField { label: qsTr("Secret view key"); value: page.secrets.secretViewKey || ""; secret: true }
+                    CopyField { label: qsTr("Public view key"); value: page.secrets.publicViewKey || "" }
+                    CopyField { visible: !page.w.watchOnly; label: qsTr("Secret spend key"); value: page.secrets.secretSpendKey || ""; secret: true; valueColor: Theme.amber }
+                    CopyField { label: qsTr("Public spend key"); value: page.secrets.publicSpendKey || "" }
+                    BdxButton { text: qsTr("Hide secrets"); onClicked: page.hideSecrets() }
                 }
             }
 
             Panel {
-                title: "Security"
+                title: qsTr("Security")
                 Layout.fillWidth: true
 
-                Caption { text: "Lock after inactivity" }
+                Caption { text: qsTr("Lock after inactivity") }
                 ChipGroup {
                     current: Security.autoLockMinutes
-                    model: [{ value: 1, label: "1 min" }, { value: 5, label: "5 min" }, { value: 15, label: "15 min" },
-                            { value: 30, label: "30 min" }, { value: 0, label: "Never" }]
+                    model: [{ value: 1, label: /*: %1 is a number of minutes */ qsTr("%1 min").arg(1) }, { value: 5, label: qsTr("%1 min").arg(5) }, { value: 15, label: qsTr("%1 min").arg(15) },
+                            { value: 30, label: qsTr("%1 min").arg(30) }, { value: 0, label: /*: Lock after inactivity: never */ qsTr("Never") }]
                     onPicked: v => Security.autoLockMinutes = v
                 }
                 Mono {
-                    text: (Security.autoLockMinutes === 0 ? "Auto-lock is off. " : "")
-                        + "The wallet also locks when your screen locks or the computer sleeps. It keeps syncing while locked."
+                    text: (Security.autoLockMinutes === 0 ? qsTr("Auto-lock is off.") + " " : "")
+                        + qsTr("The wallet also locks when your screen locks or the computer sleeps. It keeps syncing while locked.")
                     color: Security.autoLockMinutes === 0 ? Theme.amber : Theme.textFaint
                     font.pixelSize: 11
                     wrapMode: Text.WordWrap
                     Layout.fillWidth: true
                 }
                 BdxSwitch {
-                    text: "Approve every transaction"
-                    description: "Sending, sweeping, staking, BNS and token actions ask for "
-                        + (Security.biometricConfirm ? Security.biometricName.toLowerCase() + " or the wallet password" : "the wallet password")
-                        + " before anything is broadcast. Turning this off takes the password."
+                    text: qsTr("Approve every transaction")
+                    description: Security.biometricConfirm
+                        /*: %1 is the biometric method, e.g. fingerprint */
+                        ? qsTr("Sending, sweeping, staking, BNS and token actions ask for %1 or the wallet password before anything is broadcast. Turning this off takes the password.").arg(App.biometricWord)
+                        : qsTr("Sending, sweeping, staking, BNS and token actions ask for the wallet password before anything is broadcast. Turning this off takes the password.")
                     checked: Security.txApproval
                     enabled: !Security.checking
                     Layout.fillWidth: true
                     onClicked: {
                         checked = Qt.binding(() => Security.txApproval)   // follows the real state
                         if (Security.txApproval)
-                            App.askPassword("Enter the wallet password to stop asking before each transaction.",
+                            App.askPassword(qsTr("Enter the wallet password to stop asking before each transaction."),
                                             pw => Security.disableTxApproval(pw))
                         else
                             Security.enableTxApproval()
@@ -382,7 +414,7 @@ BdxPage {
                 }
                 Mono {
                     visible: !Security.txApproval
-                    text: "Transactions are sent without asking again. Anyone at this computer while the wallet is unlocked can spend."
+                    text: qsTr("Transactions are sent without asking again. Anyone at this computer while the wallet is unlocked can spend.")
                     color: Theme.amber
                     font.pixelSize: 11
                     wrapMode: Text.WordWrap
@@ -390,9 +422,10 @@ BdxPage {
                 }
                 BdxSwitch {
                     visible: Security.biometricPresent
-                    text: "Use " + Security.biometricName + " to unlock and approve"
-                    description: "The lock screen and transaction approvals accept " + Security.biometricName.toLowerCase()
-                        + " as well as the password. It starts by itself; the password always works too. Nothing is stored for this."
+                    //: %1 is the biometric method, e.g. Fingerprint
+                    text: qsTr("Use %1 to unlock and approve").arg(App.biometricLabel)
+                    //: %1 is the biometric method, e.g. fingerprint
+                    description: qsTr("The lock screen and transaction approvals accept %1 as well as the password. It starts by itself; the password always works too. Nothing is stored for this.").arg(App.biometricWord)
                     checked: Security.useBiometric
                     enabled: !Security.checking
                     Layout.fillWidth: true
@@ -401,31 +434,33 @@ BdxPage {
                         if (Security.useBiometric)
                             Security.setUseBiometric(false)
                         else
-                            App.askPassword("Enter the wallet password to use " + Security.biometricName.toLowerCase() + " again.",
+                            //: %1 is the biometric method, e.g. fingerprint
+                            App.askPassword(qsTr("Enter the wallet password to use %1 again.").arg(App.biometricWord),
                                             pw => Security.setUseBiometric(true, pw))
                     }
                 }
                 BdxSwitch {
                     visible: Security.biometricAvailable
-                    text: "Open this wallet with " + Security.biometricName
-                    description: "From the wallet list, without typing the password. This keeps the password in the system keyring, "
-                        + "handed out only after " + Security.biometricName.toLowerCase() + ". Changing the password turns this off "
-                        + "until you turn it on again."
+                    //: %1 is the biometric method, e.g. Fingerprint
+                    text: qsTr("Open this wallet with %1").arg(App.biometricLabel)
+                    //: %1 is the biometric method, e.g. fingerprint
+                    description: qsTr("From the wallet list, without typing the password. This keeps the password in the system keyring, handed out only after %1. Changing the password turns this off until you turn it on again.").arg(App.biometricWord)
                     checked: page.quickOn
                     enabled: !Security.checking
                     Layout.fillWidth: true
                     onClicked: {
                         checked = Qt.binding(() => page.quickOn)   // the switch follows the real state
                         if (page.quickOn) Security.disableQuickUnlock(page.w.path)
-                        else App.askPassword("Enter the wallet password to open this wallet with " + Security.biometricName.toLowerCase() + ".",
+                        //: %1 is the biometric method, e.g. fingerprint
+                        else App.askPassword(qsTr("Enter the wallet password to open this wallet with %1.").arg(App.biometricWord),
                                              pw => Security.enableQuickUnlock(page.w.path, pw))
                     }
                 }
                 Mono {
                     visible: Security.capabilitiesKnown && !Security.biometricPresent
                     text: Qt.platform.os === "linux"
-                        ? "Fingerprint unlock and approval appear here when the computer has a fingerprint reader with a finger enrolled (fprintd)."
-                        : "Unlock with Windows Hello or Touch ID isn't available in this build."
+                        ? qsTr("Fingerprint unlock and approval appear here when the computer has a fingerprint reader with a finger enrolled (fprintd).")
+                        : qsTr("Unlock with Windows Hello or Touch ID isn't available in this build.")
                     color: Theme.textFaint
                     font.pixelSize: 11
                     wrapMode: Text.WordWrap
@@ -433,27 +468,47 @@ BdxPage {
                 }
                 RowLayout {
                     spacing: 8
-                    BdxButton { text: "Lock now"; variant: "accent"; onClicked: Security.lock() }
+                    BdxButton { text: qsTr("Lock now"); variant: "accent"; onClicked: Security.lock() }
                     Item { Layout.fillWidth: true }
                 }
             }
 
             Panel {
-                title: "Appearance"
+                title: qsTr("Appearance")
                 Layout.fillWidth: true
+                Caption { text: qsTr("Language") }
+                ChipGroup {
+                    objectName: "languageChips"
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    current: Language.setting
+                    model: [{ value: "system", label: qsTr("System", "language") }].concat(Language.available)
+                    onPicked: v => Language.setting = v
+                }
+                Mono {
+                    text: qsTr("The seed words and technical details stay in English.")
+                    color: Theme.textFaint
+                    font.pixelSize: 11
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
+                Caption { text: qsTr("Colours") }
                 ChipGroup {
                     current: App.settings.theme
-                    model: [{ value: "dark", label: "Dark" }, { value: "light", label: "Light" }, { value: "system", label: "System" }]
+                    //: Colour theme
+                    model: [{ value: "dark", label: qsTr("Dark") }, { value: "light", label: qsTr("Light") }, { value: "system", label: qsTr("System") }]
                     onPicked: v => App.setTheme(v)
                 }
                 Mono {
-                    text: "System follows your computer's light or dark setting."
+                    text: qsTr("System follows your computer's light or dark setting.")
                     color: Theme.textFaint
                     font.pixelSize: 11
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
                 }
                 BdxSwitch {
-                    text: "Reduce motion"
-                    description: "Changes happen at once instead of sliding and fading."
+                    text: qsTr("Reduce motion")
+                    description: qsTr("Changes happen at once instead of sliding and fading.")
                     checked: App.settings.reduceMotion
                     Layout.fillWidth: true
                     onClicked: App.settings.reduceMotion = checked
@@ -461,16 +516,16 @@ BdxPage {
             }
 
             Panel {
-                title: "About"
+                title: qsTr("About")
                 Layout.fillWidth: true
-                KeyValue { key: "Version"; keyWidth: 170; value: "beldex-gui " + WalletManager.version }
-                KeyValue { key: "Wallet engine"; keyWidth: 170; value: WalletManager.engineName; valueColor: WalletManager.isDemo ? Theme.amber : Theme.text }
-                KeyValue { key: "Log file"; keyWidth: 170; value: WalletManager.prettyPath(WalletManager.logPath); visible: WalletManager.logPath.length > 0; valueColor: Theme.textDim }
-                KeyValue { key: "Toolkit"; keyWidth: 170; value: "Qt 6 / QML · native C++" }
+                KeyValue { key: qsTr("Version"); keyWidth: 170; value: "beldex-gui " + WalletManager.version }
+                KeyValue { key: qsTr("Wallet engine"); keyWidth: 170; value: WalletManager.engineName; valueColor: WalletManager.isDemo ? Theme.amber : Theme.text }
+                KeyValue { key: qsTr("Log file"); keyWidth: 170; value: WalletManager.prettyPath(WalletManager.logPath); visible: WalletManager.logPath.length > 0; valueColor: Theme.textDim }
+                KeyValue { key: qsTr("Toolkit"); keyWidth: 170; value: "Qt 6 / QML · " + qsTr("native C++") }
                 RowLayout {
                     spacing: 8
                     BdxButton { compact: true; text: "beldex.io"; onClicked: Qt.openUrlExternally("https://beldex.io") }
-                    BdxButton { compact: true; text: "Explorer"; onClicked: Qt.openUrlExternally(App.explorerBase(page.w.netType)) }
+                    BdxButton { compact: true; text: /*: Button: open the block explorer website */ qsTr("Explorer"); onClicked: Qt.openUrlExternally(App.explorerBase(page.w.netType)) }
                 }
             }
         }
@@ -479,12 +534,11 @@ BdxPage {
     BdxDialog {
         id: rescanDialog
         objectName: "rescanDialog"
-        title: "Rescan blockchain"
+        title: qsTr("Rescan blockchain")
         dialogWidth: 520
         onOpened: { rescanHeight.text = String(page.w.restoreHeight); rescanDate.text = ""; rescanDate.error = "" }
         Mono {
-            text: "Forgets what this wallet has scanned and scans again from the block below. Use it if your balance "
-                + "looks wrong, or if a restored wallet skipped its history. Block 0 scans the whole chain (about an hour)."
+            text: qsTr("Forgets what this wallet has scanned and scans again from the block below. Use it if your balance looks wrong, or if a restored wallet skipped its history. Block 0 scans the whole chain (about an hour).")
             color: Theme.textDim
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
@@ -494,15 +548,17 @@ BdxPage {
             Layout.fillWidth: true
             BdxTextField {
                 id: rescanHeight
-                label: "Start at block"
+                label: qsTr("Start at block")
                 readonly property bool beyond: page.w.daemonHeight > 0 && Number(text || 0) > page.w.daemonHeight
-                error: beyond ? "The chain has only " + App.fmtHeight(page.w.daemonHeight) + " blocks" : ""
+                //: %1 is a block count, already formatted
+                error: beyond ? qsTr("The chain has only %1 blocks").arg(App.fmtHeight(page.w.daemonHeight)) : ""
                 validator: IntValidator { bottom: 0 }
                 Layout.fillWidth: true
             }
             BdxTextField {
                 id: rescanDate
-                label: "…or date (YYYY-MM-DD)"
+                //: Follows the field "Start at block"; keep the YYYY-MM-DD order of the date
+                label: qsTr("…or date (YYYY-MM-DD)")
                 placeholderText: "2024-01-31"
                 Layout.preferredWidth: 220
                 visible: page.w.netType === 0   // dates can only be turned into blocks on mainnet
@@ -511,16 +567,17 @@ BdxPage {
                     if (!/^\d{4}-\d{2}-\d{2}$/.test(field.text)) return
                     const h = WalletManager.estimateHeightForDate(page.w.netType, field.text)
                     if (h >= 0) rescanHeight.text = String(h)
-                    else rescanDate.error = "Enter a date in the past"
+                    else rescanDate.error = qsTr("Enter a date in the past")
                 }
             }
         }
         footer: [
-            BdxButton { text: "From block 0"; onClicked: rescanHeight.text = "0" },
+            BdxButton { text: qsTr("From block 0"); onClicked: rescanHeight.text = "0" },
             Item { Layout.fillWidth: true },
-            BdxButton { text: "Cancel"; onClicked: rescanDialog.close() },
+            BdxButton { text: qsTr("Cancel"); onClicked: rescanDialog.close() },
             BdxButton {
-                text: "Rescan"
+                //: Button: start the rescan
+                text: qsTr("Rescan")
                 variant: "primary"
                 enabled: rescanHeight.text.length > 0 && !rescanHeight.beyond && page.w.connected && !page.w.busy   // core drops a rescan it can't start
                 onClicked: { page.w.rescanBlockchainFrom(Number(rescanHeight.text)); rescanDialog.close(); App.go("overview") }
@@ -531,18 +588,19 @@ BdxPage {
     BdxDialog {
         id: pwDialog
         objectName: "pwDialog"
-        title: "Change password"
+        title: qsTr("Change password")
         dialogWidth: 520
         onOpened: { oldPw.text = ""; newPass.clear(); oldPw.field.forceActiveFocus() }
         onClosed: { oldPw.text = ""; newPass.clear() }
-        BdxTextField { id: oldPw; label: "Current password"; echoMode: TextInput.Password; onAccepted: newPass.focusFirst() }
-        NewPasswordFields { id: newPass; label: "New password"; onAccepted: if (changeBtn.enabled) changeBtn.clicked() }
+        BdxTextField { id: oldPw; label: qsTr("Current password"); echoMode: TextInput.Password; onAccepted: newPass.focusFirst() }
+        NewPasswordFields { id: newPass; label: qsTr("New password"); repeatLabel: qsTr("Repeat new password"); onAccepted: if (changeBtn.enabled) changeBtn.clicked() }
         footer: [
             Item { Layout.fillWidth: true },
-            BdxButton { text: "Cancel"; onClicked: pwDialog.close() },
+            BdxButton { text: qsTr("Cancel"); onClicked: pwDialog.close() },
             BdxButton {
                 id: changeBtn
-                text: "Change"
+                //: Button: change the password
+                text: qsTr("Change")
                 variant: "primary"
                 enabled: oldPw.text.length > 0 && newPass.valid && newPass.password !== oldPw.text && !page.w.busy
                 onClicked: {
@@ -563,7 +621,7 @@ BdxPage {
         function onSecretsReady(m) { if (page.visible) page.secrets = m }
         function onMessageSigned(s) { sig.text = s; signer.text = page.w.primaryAddress }
         function onMessageVerified(ok) {
-            App.toast(ok ? "Signature is valid" : "Signature is NOT valid for this address", ok ? "ok" : "error")
+            App.toast(ok ? qsTr("Signature is valid") : qsTr("Signature is NOT valid for this address"), ok ? "ok" : "error")
         }
         function onPasswordChangeDone(ok) {
             if (ok) {

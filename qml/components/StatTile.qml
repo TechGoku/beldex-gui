@@ -51,7 +51,7 @@ Rectangle {
             font.bold: true
             wrapMode: Text.NoWrap
             fontSizeMode: Text.HorizontalFit
-            minimumPixelSize: 8
+            minimumPixelSize: 7
             elide: Text.ElideRight
             Layout.fillWidth: true
         }

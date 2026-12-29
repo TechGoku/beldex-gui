@@ -87,7 +87,7 @@ QString DaemonManager::statusText() const
 {
     if (!m_running)
         return m_starting ? tr("Starting local node…") : tr("Local node stopped");
-    const QString peers = m_peers == 1 ? tr("1 peer") : tr("%1 peers").arg(m_peers);
+    const QString peers = tr("%n peer(s)", "", m_peers);
     if (m_peers == 0 && !synchronized())
         return m_net == 1 && m_upSince.isValid() && m_upSince.elapsed() > 60000 ? tr("Local testnet node can't reach any peers · block %1 (add a testnet peer in Settings › Node)").arg(m_height)
                           : tr("Local node looking for peers · block %1").arg(m_height);

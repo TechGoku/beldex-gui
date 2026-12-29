@@ -1,0 +1,585 @@
+diff --git a/src/wallet/api/wallet.cpp b/src/wallet/api/wallet.cpp
+--- a/src/wallet/api/wallet.cpp
++++ b/src/wallet/api/wallet.cpp
+@@ -3965,6 +3965,9 @@
+                     m_history->refresh();
+                 }
+                 w->find_and_save_rings(false);
++                // Keep the decoy distribution ready, so sending doesn't wait for a large download from the node.
++                if (m_synchronized && !w->watch_only())
++                    w->warm_rct_distribution();
+             } else {
+                LOG_PRINT_L3(__FUNCTION__ << ": skipping refresh - daemon is not synced");
+             }
+diff --git a/src/wallet/wallet2.cpp b/src/wallet/wallet2.cpp
+--- a/src/wallet/wallet2.cpp
++++ b/src/wallet/wallet2.cpp
+@@ -1100,6 +1100,363 @@
+     wallet->on_device_progress(event);
+ }
+ 
++//----------------------------------------------------------------------------------------------------
++// The decoy (rct output) distribution, kept between transactions. Core asked the node for all of it, from
++// block 0, on every construction attempt, and a transaction makes several (fee passes). On testnet that is a
++// 26 MB answer: from a remote node 20-30 s each, often past the 30 s request timeout, after which decoys were
++// picked without it. Now the first download is kept, and later ones ask only for the newest blocks (plus
++// REFETCH_BLOCKS before them, checked against what is kept, so a reorg falls back to a full download).
++// Downloads use their own connection: wallet2::stop() cancels whatever m_http_client is doing.
++struct wallet2::rct_distribution_cache
++{
++  struct bucket
++  {
++    uint64_t start_height = 0;
++    std::vector<uint64_t> offsets;  // cumulative output count at each block from start_height
++    std::vector<uint64_t> indices;  // bucket rank -> global amount-0 output index
++    bool consistent() const { return !offsets.empty() && offsets.back() == indices.size(); }
++  };
++  using distribution = cryptonote::rpc::GET_OUTPUT_DISTRIBUTION_BIN::distribution;
++
++  static constexpr uint64_t REFETCH_BLOCKS = 100;
++  static constexpr uint64_t SAVE_EVERY_BLOCKS = 720;  // also saved after a full download and on close
++  static constexpr auto FULL_TIMEOUT = 5min;   // the full download is tens of MB
++  static constexpr auto RETRY_AFTER = 2min;    // a failed background download is not retried before this
++
++  std::mutex data_mutex;  // guards native, token, valid, unsupported, file, loaded, unsaved_blocks
++  bucket native, token;
++  bool valid = false;
++  bool unsupported = false;  // this node answers without the native/token buckets: asking again is pointless
++  std::string file;          // kept on disk here (shared by the wallets of one network in one folder)
++  bool loaded = false;
++  uint64_t unsaved_blocks = 0;
++
++  std::mutex fetch_mutex;  // one download at a time
++  cryptonote::rpc::http_client client;
++  std::atomic<bool> foreground{false};  // a transaction waits for the download in flight
++  std::atomic<bool> closing{false};
++
++  std::mutex warm_mutex;  // guards warm, last_failure
++  std::future<bool> warm;
++  std::chrono::steady_clock::time_point last_failure{};
++
++  void set_file(std::string f)
++  {
++    std::lock_guard l{data_mutex};
++    if (f != file)
++    {
++      file = std::move(f);
++      loaded = false;
++    }
++  }
++
++  bool node_unsupported()
++  {
++    std::lock_guard l{data_mutex};
++    return unsupported;
++  }
++
++  // Covers the node's chain up to `node_height` (the node's block count). A little ahead is fine: the node
++  // height is re-read every 30 s, the background top-up may have seen a block since.
++  bool fresh(uint64_t node_height)
++  {
++    std::lock_guard l{data_mutex};
++    const uint64_t have = native.start_height + native.offsets.size();
++    return valid && node_height > 0 && have >= node_height && have <= node_height + 2;
++  }
++
++  void copy_to(uint64_t &ns, std::vector<uint64_t> &no, std::vector<uint64_t> &ni,
++               uint64_t &ts, std::vector<uint64_t> &to, std::vector<uint64_t> &ti)
++  {
++    std::lock_guard l{data_mutex};
++    ns = native.start_height; no = native.offsets; ni = native.indices;
++    ts = token.start_height;  to = token.offsets;  ti = token.indices;
++  }
++
++  // Stops the background download and waits for it. Cancelling only reaches a request in flight, so repeat it.
++  void wait_warm(bool cancel)
++  {
++    std::lock_guard l{warm_mutex};
++    if (!warm.valid())
++      return;
++    while (warm.wait_for(100ms) != std::future_status::ready)
++      if (cancel)
++        client.cancel();
++    if (!warm.get())
++      last_failure = std::chrono::steady_clock::now();
++  }
++
++  void shutdown()
++  {
++    closing = true;
++    wait_warm(true);
++    std::lock_guard fl{fetch_mutex};
++    std::lock_guard dl{data_mutex};
++    if (unsaved_blocks)
++      save();
++  }
++
++  void reset()
++  {
++    wait_warm(true);
++    std::lock_guard fl{fetch_mutex};
++    std::lock_guard dl{data_mutex};
++    valid = false;
++    unsupported = false;
++    native = {};
++    token = {};
++    loaded = false;  // the next node may have its own file
++  }
++
++  // Downloads what is missing: the newest blocks when something usable is kept (in memory or on disk), else
++  // everything.
++  bool update(const cryptonote::rpc::http_client &main)
++  {
++    std::lock_guard fl{fetch_mutex};
++    client.copy_params_from(main);
++    if (std::string proxy = main.get_proxy(); !proxy.empty())
++      client.set_proxy(std::move(proxy));
++    client.set_timeout(FULL_TIMEOUT);
++    std::optional<uint64_t> from;
++    {
++      std::lock_guard dl{data_mutex};
++      if (unsupported)
++        return false;
++      if (!valid && !loaded)
++        load();
++      if (valid && native.start_height == token.start_height && native.offsets.size() > REFETCH_BLOCKS + 1)
++        from = native.start_height + native.offsets.size() - REFETCH_BLOCKS;
++    }
++    if (from && fetch(*from))
++      return true;
++    if (node_unsupported())
++      return false;
++    return fetch(0);
++  }
++
++private:
++  bool fetch(uint64_t from)
++  {
++    if (closing)
++      return false;
++    cryptonote::rpc::GET_OUTPUT_DISTRIBUTION_BIN::request req{};
++    req.amounts.push_back(0);
++    req.from_height = from;
++    req.cumulative = false;
++    req.binary = true;
++    req.compress = true;
++    cryptonote::rpc::GET_OUTPUT_DISTRIBUTION_BIN::response res{};
++    const auto t0 = std::chrono::steady_clock::now();
++    try
++    {
++      res = client.binary<cryptonote::rpc::GET_OUTPUT_DISTRIBUTION_BIN>(
++          cryptonote::rpc::GET_OUTPUT_DISTRIBUTION_BIN::names().front(), req);
++    }
++    catch (const std::exception &e)
++    {
++      MWARNING("Failed to request output distribution from height " << from << ": " << e.what());
++      return false;
++    }
++    if (res.status != cryptonote::rpc::STATUS_OK)
++    {
++      MWARNING("Failed to request output distribution from height " << from << ": " << res.status);
++      return false;
++    }
++    const distribution *n = nullptr, *t = nullptr;
++    for (const auto &d : res.distributions)
++    {
++      if (d.filter_type == 1) n = &d;
++      else if (d.filter_type == 2) t = &d;
++    }
++    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
++
++    std::lock_guard dl{data_mutex};
++    if (res.distributions.size() != 2 || !n || !t)
++    {
++      // An older node: one unbucketed answer that the decoy selection can't use (it then picks decoys the
++      // old way). Don't download it again from this node.
++      unsupported = true;
++      valid = false;
++      MWARNING("The node doesn't give the output distribution per native/token bucket (" << ms
++          << " ms spent downloading it); not asking it again");
++      return false;
++    }
++    if (from == 0)
++    {
++      fill(native, *n);
++      fill(token, *t);
++      valid = native.consistent() && token.consistent();
++      if (!valid)
++      {
++        MWARNING("Output distribution from the node is inconsistent; not using it");
++        return false;
++      }
++      MWARNING("Output distribution downloaded in " << ms << " ms: " << native.offsets.size() << " blocks, "
++          << native.indices.size() << " native and " << token.indices.size() << " token outputs");
++      save();
++      return true;
++    }
++    const uint64_t had = native.start_height + native.offsets.size();
++    if (!(valid && merge(native, *n, from) && merge(token, *t, from)))
++    {
++      valid = false;
++      MWARNING("Output distribution changed below height " << from << " (reorg, or another chain); downloading all of it");
++      return false;
++    }
++    const uint64_t now_have = native.start_height + native.offsets.size();
++    unsaved_blocks += now_have > had ? now_have - had : 0;
++    LOG_PRINT_L1("Output distribution updated from height " << from << " in " << ms << " ms: " << native.offsets.size() << " blocks");
++    if (unsaved_blocks >= SAVE_EVERY_BLOCKS)
++      save();
++    return true;
++  }
++
++  static void fill(bucket &b, const distribution &d)
++  {
++    b.start_height = d.data.start_height;
++    b.offsets = d.data.distribution;
++    for (size_t i = 1; i < b.offsets.size(); ++i)
++      b.offsets[i] += b.offsets[i - 1];
++    b.indices = d.data.output_indices;
++  }
++
++  // Joins an answer for blocks from `from` on. Its first entry is the cumulative count up to block `from`
++  // (the node folds everything before it in), which must match what is kept, else the chain changed.
++  static bool merge(bucket &b, const distribution &d, uint64_t from)
++  {
++    const auto &dist = d.data.distribution;
++    if (d.data.start_height != from || from <= b.start_height || dist.empty())
++      return false;
++    const size_t i = from - b.start_height;
++    if (i >= b.offsets.size() || dist[0] != b.offsets[i])
++      return false;
++    const uint64_t rank = b.offsets[i - 1];  // outputs before block `from`
++    if (rank > b.indices.size())
++      return false;
++    b.offsets.resize(i);
++    b.indices.resize(rank);
++    b.offsets.push_back(dist[0]);
++    for (size_t k = 1; k < dist.size(); ++k)
++      b.offsets.push_back(b.offsets.back() + dist[k]);
++    b.indices.insert(b.indices.end(), d.data.output_indices.begin(), d.data.output_indices.end());
++    return b.consistent();
++  }
++
++  // On disk: varints, per-block counts and index deltas (about 15 MB for 4 M blocks instead of 100 MB). A top-up checks
++  // only the counts of what is kept, not every index, so the file is used only with the node it came from (its
++  // address, hashed, follows the magic): one node's answer must not go on choosing decoys after a change of node.
++  static constexpr char MAGIC[8] = {'B', 'D', 'X', 'D', 'I', 'S', 'T', '2'};
++  std::string node_id() const
++  {
++    std::string u = client.get_base_url();
++    while (!u.empty() && u.back() == '/') u.pop_back();
++    const crypto::hash h = crypto::cn_fast_hash(u.data(), u.size());
++    return std::string{h.data, sizeof(h.data)};
++  }
++
++  static void put(std::string &s, uint64_t v)
++  {
++    while (v >= 0x80) { s.push_back(char((v & 0x7f) | 0x80)); v >>= 7; }
++    s.push_back(char(v));
++  }
++  static bool get(const std::string &s, size_t &p, uint64_t &v)
++  {
++    v = 0;
++    for (int shift = 0; shift < 64 && p < s.size(); shift += 7)
++    {
++      const auto c = static_cast<unsigned char>(s[p++]);
++      v |= uint64_t(c & 0x7f) << shift;
++      if (!(c & 0x80))
++        return true;
++    }
++    return false;
++  }
++
++  static void encode(std::string &s, const bucket &b)
++  {
++    put(s, b.start_height);
++    put(s, b.offsets.size());
++    for (size_t i = 0; i < b.offsets.size(); ++i)
++      put(s, i ? b.offsets[i] - b.offsets[i - 1] : b.offsets[0]);
++    const bool ascending = std::is_sorted(b.indices.begin(), b.indices.end());
++    put(s, ascending);
++    put(s, b.indices.size());
++    for (size_t i = 0; i < b.indices.size(); ++i)
++      put(s, ascending && i ? b.indices[i] - b.indices[i - 1] : b.indices[i]);
++  }
++  static bool decode(const std::string &s, size_t &p, bucket &b)
++  {
++    uint64_t n, v, ascending;
++    if (!get(s, p, b.start_height) || !get(s, p, n) || n > s.size())
++      return false;
++    b.offsets.resize(n);
++    for (uint64_t i = 0; i < n; ++i)
++    {
++      if (!get(s, p, v))
++        return false;
++      b.offsets[i] = i ? b.offsets[i - 1] + v : v;
++    }
++    if (!get(s, p, ascending) || !get(s, p, n) || n > s.size())
++      return false;
++    b.indices.resize(n);
++    for (uint64_t i = 0; i < n; ++i)
++    {
++      if (!get(s, p, v))
++        return false;
++      b.indices[i] = ascending && i ? b.indices[i - 1] + v : v;
++    }
++    return b.consistent();
++  }
++
++  // Caller holds data_mutex.
++  void save()
++  {
++    unsaved_blocks = 0;
++    if (file.empty() || !valid)
++      return;
++    std::string s{MAGIC, sizeof(MAGIC)};
++    s += node_id();
++    encode(s, native);
++    encode(s, token);
++    const std::string tmp = file + ".tmp";
++    std::error_code ec;
++    if (!tools::dump_file(fs::u8path(tmp), s))
++      MWARNING("Could not save the output distribution to " << tmp);
++    else if (fs::rename(fs::u8path(tmp), fs::u8path(file), ec); ec)
++      MWARNING("Could not save the output distribution to " << file << ": " << ec.message());
++  }
++
++  // Caller holds data_mutex.
++  void load()
++  {
++    loaded = true;
++    if (file.empty())
++      return;
++    std::string s;
++    std::error_code ec;
++    if (!fs::exists(fs::u8path(file), ec) || !tools::slurp_file(fs::u8path(file), s))
++      return;
++    const std::string id = node_id();
++    if (s.size() < sizeof(MAGIC) + id.size() || s.compare(0, sizeof(MAGIC), MAGIC, sizeof(MAGIC)) != 0 ||
++        s.compare(sizeof(MAGIC), id.size(), id) != 0)
++    {
++      MINFO("Not using the output distribution in " << file << ": another node's, or an older format");
++      return;
++    }
++    size_t p = sizeof(MAGIC) + id.size();
++    bucket n, t;
++    if (!decode(s, p, n) || !decode(s, p, t) || n.start_height != t.start_height)
++    {
++      MWARNING("Ignoring unreadable output distribution file " << file);
++      return;
++    }
++    native = std::move(n);
++    token = std::move(t);
++    valid = true;
++    MINFO("Loaded the output distribution (" << native.offsets.size() << " blocks) from " << file);
++  }
++};
++
+ wallet2::wallet2(network_type nettype, uint64_t kdf_rounds, bool unattended):
+   m_multisig_rescan_info(NULL),
+   m_multisig_rescan_k(NULL),
+@@ -1170,10 +1527,70 @@
+   m_rpc_version(0),
+   m_has_ever_refreshed_from_node(false)
+ {
++  m_rct_cache = std::make_shared<rct_distribution_cache>();
+ }
+ 
+ wallet2::~wallet2()
+ {
++  if (m_rct_cache)
++    m_rct_cache->shutdown();
++}
++
++void wallet2::cancel_rct_distribution_fetch()
++{
++  // Only a download a transaction is waiting for (closing the wallet then shouldn't wait on it); stop() is
++  // also called around ordinary wallet calls, which must not kill the background one.
++  if (m_rct_cache && m_rct_cache->foreground)
++    m_rct_cache->client.cancel();
++}
++
++// Next to the wallet, one per network: the distribution is chain data, the same for every wallet.
++std::string wallet2::rct_distribution_cache_file() const
++{
++  if (m_wallet_file.empty())
++    return {};
++  const char *net = m_nettype == network_type::TESTNET ? "testnet" : m_nettype == network_type::DEVNET ? "devnet"
++                  : m_nettype == network_type::FAKECHAIN ? "fakechain" : "mainnet";
++  return (m_wallet_file.parent_path() / fs::u8path(std::string{".output-distribution-"} + net + ".cache")).u8string();
++}
++
++void wallet2::warm_rct_distribution()
++{
++  static const bool enabled = [] {
++    const char *v = std::getenv("BELDEX_WALLET_DECOY_PREFETCH");
++    return !(v && std::string_view{v} == "0");
++  }();
++  if (!enabled || !m_rct_cache || m_offline)
++    return;
++  m_rct_cache->set_file(rct_distribution_cache_file());
++  uint64_t height = 0;
++  if (m_rct_cache->node_unsupported() || !m_node_rpc_proxy.get_height(height) || m_rct_cache->fresh(height))
++    return;
++  auto c = m_rct_cache;
++  std::lock_guard l{c->warm_mutex};
++  if (c->warm.valid())
++  {
++    if (c->warm.wait_for(0s) != std::future_status::ready)
++      return;  // still running
++    if (!c->warm.get())
++      c->last_failure = std::chrono::steady_clock::now();
++  }
++  if (c->closing || std::chrono::steady_clock::now() < c->last_failure + rct_distribution_cache::RETRY_AFTER)
++    return;
++  auto params = std::make_shared<cryptonote::rpc::http_client>();
++  params->copy_params_from(m_http_client);
++  if (std::string proxy = m_http_client.get_proxy(); !proxy.empty())
++    params->set_proxy(std::move(proxy));
++  try
++  {
++    c->warm = std::async(std::launch::async, [c, params] {
++      try { return c->update(*params); } catch (...) { return false; }
++    });
++  }
++  catch (const std::exception &)
++  {
++    // no thread for it: the next transaction downloads it
++  }
+ }
+ 
+ bool wallet2::has_testnet_option(const boost::program_options::variables_map& vm)
+@@ -1315,6 +1732,13 @@
+     return false;
+   }
+ 
++  if (m_rct_cache)
++  {
++    auto bare = [](std::string u) { while (!u.empty() && u.back() == '/') u.pop_back(); return u; };
++    const std::string was = bare(m_http_client.get_base_url());
++    if (!was.empty() && was != bare(daemon_address))
++      m_rct_cache->reset();  // another node: don't splice its answers onto the last one's
++  }
+   m_http_client.set_base_url(daemon_address);
+   m_http_client.set_timeout(rpc_timeout);
+   if (daemon_login)
+@@ -4114,71 +4538,28 @@
+     MWARNING("Daemon is too old, not requesting rct distribution");
+     return false;
+   }
+-  MDEBUG("Daemon is recent enough, requesting rct distribution");
+ 
+-  cryptonote::rpc::GET_OUTPUT_DISTRIBUTION_BIN::request req{};
+-  cryptonote::rpc::GET_OUTPUT_DISTRIBUTION_BIN::response res{};
+-  req.amounts.push_back(0);
+-  req.from_height = 0;
+-  req.cumulative = false;
+-  req.binary = true;
+-  req.compress = true;
+-  bool r = invoke_http<rpc::GET_OUTPUT_DISTRIBUTION_BIN>(req, res);
+-  if (!r)
+-  {
+-    MWARNING("Failed to request output distribution: no connection to daemon");
+-    return false;
+-  }
+-  if (res.status == rpc::STATUS_BUSY)
+-  {
+-    MWARNING("Failed to request output distribution: daemon is busy");
+-    return false;
+-  }
+-  if (res.status != rpc::STATUS_OK)
++  // Kept between transactions (see rct_distribution_cache): normally this asks the node nothing, or only
++  // for the blocks since the last time.
++  auto &c = *m_rct_cache;
++  if (c.node_unsupported())
++    return false;  // this node only gives the unbucketed distribution; decoys are picked without it
++  c.set_file(rct_distribution_cache_file());
++  c.foreground = true;
++  auto done = epee::misc_utils::create_scope_leave_handler([&c] { c.foreground = false; });
++  c.wait_warm(false);  // a background download in flight is further along than a new one would be
++  uint64_t height = 0;
++  if (!m_node_rpc_proxy.get_height(height) || !c.fresh(height))
+   {
+-    MWARNING("Failed to request output distribution: " << res.status);
+-    return false;
+-  }
+-  // Response carries one native (filter_type=1) and one token (filter_type=2) entry per amount.
+-  if (res.distributions.size() != 2)
+-  {
+-    MWARNING("Failed to request output distribution: expected 2 bucketed results, got " << res.distributions.size());
+-    return false;
+-  }
+-
+-  const auto *native_d = static_cast<const cryptonote::rpc::GET_OUTPUT_DISTRIBUTION_BIN::distribution *>(nullptr);
+-  const auto *token_d  = static_cast<const cryptonote::rpc::GET_OUTPUT_DISTRIBUTION_BIN::distribution *>(nullptr);
+-  for (const auto &d : res.distributions)
+-  {
+-    if (d.filter_type == 1) native_d = &d;
+-    else if (d.filter_type == 2) token_d  = &d;
+-  }
+-  if (!native_d || !token_d)
+-  {
+-    MWARNING("Failed to request output distribution: missing native or token bucket");
+-    return false;
++    MDEBUG("Requesting rct distribution");
++    if (!c.update(m_http_client))
++    {
++      MWARNING("Failed to request output distribution: no connection to daemon");
++      return false;
++    }
+   }
+-
+-  auto cumulate = [](std::vector<uint64_t> &v)
+-  {
+-    for (size_t i = 1; i < v.size(); ++i)
+-      v[i] += v[i - 1];
+-  };
+-
+-  native_start_height  = native_d->data.start_height;
+-  native_offsets       = native_d->data.distribution;
+-  cumulate(native_offsets);
+-  native_output_indices = native_d->data.output_indices;
+-
+-  token_start_height   = token_d->data.start_height;
+-  token_offsets        = token_d->data.distribution;
+-  cumulate(token_offsets);
+-  token_output_indices  = token_d->data.output_indices;
+-
+-  LOG_PRINT_L1("Received rct distribution: native start_height=" << native_start_height
+-      << " size=" << native_offsets.size() << " indices=" << native_output_indices.size()
+-      << "; token start_height=" << token_start_height
+-      << " size=" << token_offsets.size() << " indices=" << token_output_indices.size());
++  c.copy_to(native_start_height, native_offsets, native_output_indices,
++            token_start_height, token_offsets, token_output_indices);
+   return true;
+ }
+ //----------------------------------------------------------------------------------------------------
+diff --git a/src/wallet/wallet2.h b/src/wallet/wallet2.h
+--- a/src/wallet/wallet2.h
++++ b/src/wallet/wallet2.h
+@@ -834,7 +834,13 @@
+ 
+     // Also cuts short a node request in flight (a slow node could otherwise hold a stopped scan, and with it
+     // closing the wallet, for the whole request timeout).
+-    void stop() { m_run.store(false, std::memory_order_relaxed); m_message_store.stop(); m_http_client.cancel(); }
++    void stop() { m_run.store(false, std::memory_order_relaxed); m_message_store.stop(); m_http_client.cancel(); cancel_rct_distribution_fetch(); }
++
++    // Downloads the decoy (rct output) distribution in the background, or tops it up with the newest blocks,
++    // so building a transaction doesn't wait for it. From a remote node the full download takes tens of
++    // seconds, and core used to make it for every construction attempt (several per transaction).
++    // BELDEX_WALLET_DECOY_PREFETCH=0 turns the background download off (the cache is still used).
++    void warm_rct_distribution();
+ 
+     i_wallet2_callback* callback() const { return m_callback; }
+     void callback(i_wallet2_callback* callback) { m_callback = callback; }
+@@ -1931,6 +1937,10 @@
+     std::atomic<bool> m_run;
+     struct block_prefetch;                       // parallel block download (wallet2.cpp)
+     block_prefetch *m_block_prefetch = nullptr;  // set while refresh() runs
++    struct rct_distribution_cache;                       // decoy distribution kept between transactions (wallet2.cpp)
++    std::shared_ptr<rct_distribution_cache> m_rct_cache;  // shared with its background download
++    void cancel_rct_distribution_fetch();
++    std::string rct_distribution_cache_file() const;
+ 
+     bool m_trusted_daemon;
+     i_wallet2_callback* m_callback;

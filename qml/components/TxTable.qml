@@ -8,7 +8,7 @@ ColumnLayout {
     id: root
     property var model
     property bool scrollable: true
-    property string emptyText: "No transactions yet"
+    property string emptyText: qsTr("No transactions yet")
     property int listHeight: 300
     property bool showUnits: false   // testnet: rows may be privacy tokens, so every amount names its unit
     signal activated(var tx)
@@ -19,11 +19,11 @@ ColumnLayout {
     readonly property bool showHash: width >= 150 + 120 + amountWidth + 110 + 4 * 12 + 2 * Theme.pad + 160
     readonly property bool showHeight: width >= 150 + 120 + amountWidth + 110 + 3 * 12 + 2 * Theme.pad
     readonly property var cols: [
-        { key: "date", title: "Date", w: 150 },
-        { key: "type", title: "Type", w: 120 },
-        showHash ? { key: "hash", title: "Transaction hash", w: -1 } : { key: "spacer", title: "", w: -1 },
-        { key: "amount", title: root.showUnits ? "Amount" : "Amount (BDX)", w: amountWidth },
-        { key: "conf", title: "Height", w: 110 }
+        { key: "date", title: qsTr("Date"), w: 150 },
+        { key: "type", title: qsTr("Type"), w: 120 },
+        showHash ? { key: "hash", title: qsTr("Transaction hash"), w: -1 } : { key: "spacer", title: "", w: -1 },
+        { key: "amount", title: root.showUnits ? qsTr("Amount") : qsTr("Amount (BDX)"), w: amountWidth },
+        { key: "conf", title: /*: Block height */ qsTr("Height"), w: 110 }
     ].filter(c => c.key !== "conf" || showHeight)
 
     // header row (#242424 like the explorer)
@@ -107,7 +107,7 @@ ColumnLayout {
                 }
                 Mono {
                     visible: root.showHeight
-                    text: rowItem.tx.failed ? "—" : rowItem.tx.pending ? "mempool" : Number(rowItem.tx.height).toFixed(0)
+                    text: rowItem.tx.failed ? "—" : rowItem.tx.pending ? /*: In place of the block height: the transaction waits to be put in a block */ qsTr("mempool") : Number(rowItem.tx.height).toFixed(0)
                     color: rowItem.tx.pending ? Theme.amber : Theme.textDim
                     Layout.preferredWidth: 110
                 }

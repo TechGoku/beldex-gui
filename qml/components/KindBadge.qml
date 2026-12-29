@@ -15,7 +15,8 @@ Rectangle {
         textFormat: Text.PlainText  // chain/node data must never render as markup
         id: t
         anchors.centerIn: parent
-        text: parent.failed ? "FAILED" : parent.pending ? "PENDING" : Theme.kindLabel(parent.kind)
+        //: Small tag on a transaction, in capitals
+        text: parent.failed ? qsTr("FAILED") : parent.pending ? qsTr("PENDING") : Theme.kindLabel(parent.kind)
         color: parent.tone
         font.family: Theme.display
         font.pixelSize: 8

@@ -11,7 +11,8 @@ ApplicationWindow {
     minimumHeight: 700
     visible: true
     color: Theme.bg
-    title: WalletManager.walletOpen ? "Beldex Wallet — " + WalletManager.wallet.name : "Beldex Wallet"
+    //: The name of this app, in the window title
+    title: qsTr("Beldex Wallet") + (WalletManager.walletOpen ? " — " + WalletManager.wallet.name : "")
 
     // Switching wallets shows "Opening …" between the two, never the start screen.
     readonly property bool switching: WalletManager.switchingTo.length > 0 && !WalletManager.walletOpen
@@ -76,7 +77,7 @@ ApplicationWindow {
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.amber }
             Mono {
                 anchors.centerIn: parent
-                text: "DEMO BUILD · simulated wallet, no connection to the Beldex network · do not use real seeds"
+                text: qsTr("DEMO BUILD · simulated wallet, no connection to the Beldex network · do not use real seeds")
                 color: Theme.amber
                 font.pixelSize: 11
             }
@@ -105,13 +106,14 @@ ApplicationWindow {
                 }
                 Mono {
                     anchors.horizontalCenter: parent.horizontalCenter
-                    text: "Opening " + WalletManager.switchingTo + "…"
+                    //: %1 is a wallet's name
+                    text: qsTr("Opening %1…").arg(WalletManager.switchingTo)
                     color: Theme.green
                     font.pixelSize: 14
                 }
                 Mono {
                     anchors.horizontalCenter: parent.horizontalCenter
-                    text: WalletManager.closing ? "Saving the previous wallet" : " "
+                    text: WalletManager.closing ? qsTr("Saving the previous wallet") : " "
                     color: Theme.textFaint
                     font.pixelSize: 11
                 }
@@ -121,7 +123,7 @@ ApplicationWindow {
 
     // --- global services ---------------------------------------------------------------------
     Toasts { id: toasts; anchors.fill: parent; z: 100 }
-    ConfirmTxDialog { id: confirmDialog }
+    ConfirmTxDialog { id: confirmDialog; objectName: "confirmDialog" }
     PasswordDialog { id: passwordDialog }
     TxDetailsDialog { id: txDetails }
     NetworkSwitchDialog { id: networkDialog }
@@ -143,8 +145,10 @@ ApplicationWindow {
             setPasswordDialog.close()
         }
         function onQuickUnlockRemembered(ok, message) {
-            toasts.show(ok ? "Next time, open this wallet with your " + Security.biometricName.toLowerCase()
-                           : "Opening with " + Security.biometricName.toLowerCase() + " was not set up: " + message, ok ? "ok" : "info")
+            //: %1 is the unlock method, e.g. fingerprint
+            toasts.show(ok ? qsTr("Next time, open this wallet with your %1").arg(App.biometricWord)
+                           /*: %1 is the unlock method, e.g. fingerprint; %2 is the reason */
+                           : qsTr("Opening with %1 was not set up: %2").arg(App.biometricWord).arg(message), ok ? "ok" : "info")
         }
         function onPasswordMissing() { if (!Security.locked) setPasswordDialog.open() }
         function onApprovalFailed(message) { if (!confirmDialog.opened) toasts.show(message, "error") }
@@ -192,7 +196,7 @@ ApplicationWindow {
             // Prepared before the lock, or while another one is being confirmed: neither may replace what is on screen.
             if (Security.locked || confirmDialog.visible || window.quitting) {
                 WalletManager.wallet.discardTransaction(tx)
-                if (!Security.locked) toasts.show("Finish the open transaction first, then try again", "info")
+                if (!Security.locked) toasts.show(qsTr("Finish the open transaction first, then try again"), "info")
                 return
             }
             confirmDialog.show(tx)
@@ -202,7 +206,8 @@ ApplicationWindow {
                         success ? "ok" : "error")
         }
         function onMoneyReceived(txid, amount, unit) {
-            if (!Security.locked) toasts.show(amount.length ? "Received " + App.money(amount) + " " + unit : "Received a token payment", "ok")
+            //: %1 is an amount, %2 its unit (BDX or a token's name)
+            if (!Security.locked) toasts.show(amount.length ? qsTr("Received %1 %2").arg(App.money(amount)).arg(unit) : qsTr("Received a token payment"), "ok")
         }
     }
 
@@ -248,9 +253,9 @@ ApplicationWindow {
             }
             Mono {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: WalletManager.closing || WalletManager.walletOpen ? "Saving wallet…"
+                text: WalletManager.closing || WalletManager.walletOpen ? qsTr("Saving wallet…")
                     : WalletManager.busy ? WalletManager.busyText
-                    : DaemonManager.ownsProcess ? "Stopping local node…" : "Closing…"
+                    : DaemonManager.ownsProcess ? qsTr("Stopping local node…") : /*: The app is closing */ qsTr("Closing…")
                 color: Theme.green
                 font.pixelSize: 14
             }

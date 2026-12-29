@@ -246,8 +246,7 @@ void TokenRegistry::pump()
             if (m_queue.isEmpty() && m_inFlight == 0) {
                 m_loading = false;
                 if (m_failed)
-                    m_error = m_failed == 1 ? tr("1 token could not be read; refresh to try again")
-                                            : tr("%1 tokens could not be read; refresh to try again").arg(m_failed);
+                    m_error = tr("%n token(s) could not be read; refresh to try again", "", m_failed);
                 if (m_failed < m_total)   // nothing read is not a new copy
                     m_updated = QDateTime::currentDateTime();
                 save();

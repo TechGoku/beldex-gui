@@ -19,6 +19,7 @@
 #include <QList>
 #include <QString>
 #include <QStringList>
+#include <QVariantMap>
 
 #include <cstdint>
 #include <memory>
@@ -32,10 +33,11 @@ enum class NetType : int { Mainnet = 0, Testnet = 1, Devnet = 2 };
 enum class ConnStatus : int { Disconnected = 0, Connected = 1, WrongVersion = 2 };
 
 // Beldex priorities (wallet2.h): 0 default, 1 unimportant, ... 5 = flash.
-enum Priority : uint32_t { PriorityDefault = 0, PriorityFlash = 5 };
+// 0 pays the flash rate without being sent as flash, so transfers use slow or flash.
+enum Priority : uint32_t { PriorityDefault = 0, PrioritySlow = 1, PriorityFlash = 5 };
 
 struct TxRecord {
-    enum class Kind { Transfer, MinerReward, MasterNodeReward, Stake, Bns,
+    enum class Kind { Transfer, MinerReward, MasterNodeReward, Stake, Bns, Burn,
                       TokenRegister, TokenMint, TokenBurn, TokenUpdate };
     QString hash;
     bool incoming = false;
@@ -138,8 +140,11 @@ public:
     virtual quint64 amount() const = 0;
     virtual quint64 fee() const = 0;
     virtual quint64 txCount() const = 0;
+    virtual quint64 unlockHeight() const { return 0; }   // a time-locked payment: the block from which it can be spent
     virtual QStringList txids() const = 0;
     virtual bool commit(bool flash) = 0;  // broadcast
+    // View-only wallets: write it to a file for the wallet that holds the spend key to sign.
+    virtual bool saveUnsigned(const QString &file) { Q_UNUSED(file); return false; }
 };
 
 struct StakeUnlockResult {
@@ -244,6 +249,8 @@ public:
     // master node staking
     virtual std::vector<StakeRecord> stakes() = 0;
     virtual std::unique_ptr<IPendingTx> stake(const QString &masterNodeKey, quint64 amount) = 0;
+    // `command`: what the node's prepare_registration printed, from "register_master_node" to the signature.
+    virtual std::unique_ptr<IPendingTx> registerMasterNode(const QString &command) = 0;
     virtual StakeUnlockResult canRequestStakeUnlock(const QString &masterNodeKey) = 0;
     virtual StakeUnlockResult requestStakeUnlock(const QString &masterNodeKey) = 0;
 
@@ -271,6 +278,11 @@ public:
                                                     uint32_t priority) = 0;
 
     // tools
+    // The rest of what the command line wallet offers (Tools page): proofs, key images, offline signing, coins, …
+    // Returns the result's fields, or {"error": message}. Operations are listed in BeldexEngine.cpp.
+    virtual QVariantMap tool(const QString &op, const QVariantMap &args) = 0;
+    // "sweepCoin" {keyImage, address}, "sweepBelow" {threshold (atomic), address}, "sweepUnmixable" {}
+    virtual std::unique_ptr<IPendingTx> toolTransaction(const QString &op, const QVariantMap &args, uint32_t priority, quint32 account) = 0;
     virtual QString signMessage(const QString &message) = 0;
     virtual bool verifySignedMessage(const QString &message, const QString &address, const QString &signature) const = 0;
 };

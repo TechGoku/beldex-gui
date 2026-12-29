@@ -15,7 +15,7 @@ RowLayout {
     Mono {
         id: v
         Layout.fillWidth: true
-        wrapMode: Text.WrapAnywhere
+        wrapMode: Text.Wrap
         textFormat: Text.PlainText
     }
 }

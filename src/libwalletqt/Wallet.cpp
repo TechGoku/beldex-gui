@@ -1,5 +1,6 @@
 // Copyright (c) 2026, The Beldex Project
 // SPDX-License-Identifier: BSD-3-Clause
+#include "CoreMessages.h"
 #include "Wallet.h"
 #include "security/Security.h"
 
@@ -9,13 +10,17 @@
 #include "PendingTransaction.h"
 #include "TokenRegistry.h"
 
+#include <QCryptographicHash>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointer>
 #include <QRegularExpression>
+#include <cmath>
+#include <QTemporaryFile>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QtConcurrent>
@@ -105,9 +110,16 @@ Wallet::Wallet(IEngine *engine, std::unique_ptr<IWallet> wallet, QObject *parent
     m_height = m_w->blockHeight();   // saved in the wallet file (lock-free)
     if (const QString from = m_w->attribute(QString::fromLatin1(kRestoreHeightAttr)); !from.isEmpty())
         m_restoreHeight = from.toULongLong();
+    m_description = m_w->attribute(QString::fromLatin1(kDescriptionAttr));
     m_historyUnread = m_w->attribute(QString::fromLatin1(kRestorePendingAttr)) == QLatin1String("1");
     m_w->setListener(m_listener.get());
 
+    connect(&m_unblock, &QTimer::timeout, this, [this] {
+        if (m_userWaiting <= 0 || m_releasing || !m_w)
+            m_unblock.stop();
+        else if (m_userRunning == 0 && !m_committing)
+            m_w->stopScan();   // lock-free
+    });
     m_registry = new TokenRegistry(int(m_net), this);
     if (tokensEnabled()) {
         connect(m_registry, &TokenRegistry::changed, this, [this] { m_tokensLoaded ? applyTokenBalances(m_tokenBalances) : updateTokenMeta(); });
@@ -222,6 +234,30 @@ template <typename R, typename F> static R withScanPaused(F &work, IWallet &w)
     return work(w);
 }
 
+// A background read that looks for a scan just before one begins waits for the whole scan (minutes, on a restore), and all
+// that is queued behind it waits too. So while something the user asked for hasn't begun, keep interrupting the scan: each
+// time, the read gets its turn. Progress is kept and the scan goes on afterwards. Never while a job of the user's runs:
+// stopping also cancels the request it may be making to the node.
+struct Wallet::UserJob {
+    Wallet *w;
+    explicit UserJob(Wallet *wallet) : w(wallet)
+    {
+        if (w) {
+            ++w->m_userRunning;   // first this one, so that there is no moment with neither
+            --w->m_userWaiting;
+        }
+    }
+    ~UserJob() { if (w) --w->m_userRunning; }
+    UserJob(const UserJob &) = delete;
+};
+
+void Wallet::expectUserJob()
+{
+    ++m_userWaiting;
+    if (!m_unblock.isActive())
+        m_unblock.start(400);
+}
+
 template <typename R, typename F> static Guarded<R> guarded(F &work, IWallet &w, bool pauseScan = false)
 {
     try {
@@ -246,7 +282,7 @@ static QString friendlyError(const QString &raw)
         qWarning("wallet: %s", qPrintable(raw));
         return QObject::tr("The node could not answer this request. Try again, or choose another node in Settings › Node.");
     }
-    return raw;
+    return bdx::coreText(raw);
 }
 
 template <typename R>
@@ -262,7 +298,10 @@ void Wallet::run(const QString &busyText, std::function<R(IWallet &)> work, std:
     // worker runs jobs one at a time, so a slow one delays everything queued behind it).
     static const bool trace = qEnvironmentVariableIsSet("BELDEX_GUI_TRACE_JOBS");
     const QString label = trace ? (busyText.isEmpty() ? QString::fromLatin1(typeid(R).name()) : busyText) : QString();
-    QFuture<Guarded<R>> fut = QtConcurrent::run(&m_worker, [w, userAction, label, work = std::move(work)]() mutable {
+    if (userAction)
+        expectUserJob();
+    QFuture<Guarded<R>> fut = QtConcurrent::run(&m_worker, [this, w, userAction, label, work = std::move(work)]() mutable {
+        UserJob mine(userAction ? this : nullptr);   // the worker is waited for before this object goes (finishRelease)
         QElapsedTimer t;
         if (trace) {
             t.start();
@@ -306,7 +345,9 @@ void Wallet::act(std::function<void(IWallet &)> change, int refreshMask, const Q
     };
     const quint32 acct = quint32(m_account);
     IWallet *w = m_w.get();
-    QFuture<Guarded<Fresh>> fut = QtConcurrent::run(&m_worker, [w, acct, refreshMask, change = std::move(change)]() mutable {
+    expectUserJob();
+    QFuture<Guarded<Fresh>> fut = QtConcurrent::run(&m_worker, [this, w, acct, refreshMask, change = std::move(change)]() mutable {
+        UserJob mine(this);
         auto job = [&](IWallet &x) {
             change(x);
             x.store();
@@ -1202,13 +1243,13 @@ QString Wallet::makePaymentUri(const QString &address, const QString &amount, co
 QString Wallet::explainTxError(const QString &raw) const
 {
     QString msg = friendlyError(raw);
-    if ((msg.contains(QLatin1String("not enough money"), Qt::CaseInsensitive) ||
-         msg.contains(QLatin1String("not enough unlocked"), Qt::CaseInsensitive) ||
-         msg.contains(QLatin1String("No unlocked balance"), Qt::CaseInsensitive)) &&
+    if ((raw.contains(QLatin1String("not enough money"), Qt::CaseInsensitive) ||
+         raw.contains(QLatin1String("not enough unlocked"), Qt::CaseInsensitive) ||
+         raw.contains(QLatin1String("No unlocked balance"), Qt::CaseInsensitive)) &&
         m_balance > m_unlocked)
         msg += QStringLiteral("\n") +
                tr("Part of this account's balance is still locked: change and received funds unlock 10 blocks (about 5 "
-                  "minutes) after their transaction. Try again then.");
+                  "minutes) after their transaction. Time-locked payments take longer. Try again then.");
     return msg;
 }
 
@@ -1228,8 +1269,136 @@ void Wallet::emitCreated(std::unique_ptr<IPendingTx> tx, const QString &kind, co
     emit transactionCreated(p);
 }
 
+bool Wallet::parseDestinations(const QVariantList &destinations, std::optional<int> decimals, QStringList &addrs, QList<quint64> &amounts)
+{
+    for (const auto &v : destinations) {
+        const auto m = v.toMap();
+        const QString a = m.value("address").toString().trimmed();
+        const auto amt = decimals ? bdx::parseUnits(m.value("amount").toString(), *decimals)
+                                  : m_engine->amountFromString(m.value("amount").toString());
+        if (!m_engine->addressValid(a, m_net)) {
+            emit error(tr("Invalid %1 address: %2").arg(netName().toLower(), a.left(14) + QStringLiteral("…")));
+            return false;
+        }
+        if (!amt || *amt == 0) {
+            emit error(tr("Invalid amount: %1").arg(m.value("amount").toString()));
+            return false;
+        }
+        addrs << a;
+        amounts << *amt;
+    }
+    if (addrs.isEmpty()) {
+        emit error(tr("Add at least one recipient"));
+        return false;
+    }
+    return true;
+}
+
+QString Wallet::blocksAsTime(double blocks)
+{
+    const double minutes = blocks / 2;   // a block every 30 seconds
+    auto text = [](double v) { return QString::number(v, 'f', v < 10 && std::round(v * 10) != std::round(v) * 10 ? 1 : 0); };
+    if (minutes < 1.5)
+        return tr("about a minute");
+    if (minutes < 90)
+        //: %1 is a number from 2 to 90, sometimes with a decimal. Use an abbreviation if the word would have to change with the number.
+        return tr("about %1 minutes").arg(std::round(minutes));
+    if (minutes < 48 * 60)
+        //: %1 is a number like 3 or 3.5. Use an abbreviation if the word would have to change with the number.
+        return tr("about %1 hours").arg(text(minutes / 60));
+    //: %1 is a number like 3 or 3.5. Use an abbreviation if the word would have to change with the number.
+    return tr("about %1 days").arg(text(minutes / 60 / 24));
+}
+
+void Wallet::createLocked(const QVariantList &destinations, double blocks, bool all)
+{
+    if (!(blocks >= 1 && blocks <= 1000000)) {
+        emit error(tr("Lock for 1 to 1,000,000 blocks"));
+        return;
+    }
+    if (m_watchOnly) {
+        emit error(tr("A view-only wallet can't make time-locked payments"));
+        return;
+    }
+    QStringList addrs;
+    QList<quint64> amounts;
+    if (all) {
+        const QString to = destinations.size() == 1 ? destinations.first().toMap().value("address").toString().trimmed() : QString();
+        if (destinations.size() > 1) {
+            emit error(tr("Sending everything needs a single recipient"));
+            return;
+        }
+        if (!to.isEmpty() && !m_engine->addressValid(to, m_net)) {
+            emit error(tr("Invalid %1 address: %2").arg(netName().toLower(), to.left(14) + QStringLiteral("…")));
+            return;
+        }
+        addrs << (to.isEmpty() ? address() : to);
+    } else if (!parseDestinations(destinations, std::nullopt, addrs, amounts)) {
+        return;
+    }
+    QVariantList atomic;
+    for (quint64 a : std::as_const(amounts))
+        atomic << a;
+    const QVariantMap args{{"addresses", addrs}, {"amounts", atomic}, {"blocks", quint64(blocks)}};
+    const quint32 acct = quint32(m_account);
+    QString note = tr("Nobody can spend these coins before that block, the receiver included, and nobody can lift the lock.");
+    if (all)
+        note = tr("Sends the entire unlocked BDX balance of this account, from all of its addresses.") + QLatin1Char(' ') + note;
+    run<std::unique_ptr<IPendingTx>>(tr("Creating transaction…"),
+                                     [args, acct](IWallet &w) { return w.toolTransaction(QStringLiteral("locked"), args, PrioritySlow, acct); },
+                                     [this, addrs, all, note](std::unique_ptr<IPendingTx> tx) {
+                                         emitCreated(std::move(tx), all ? QStringLiteral("sweep") : QStringLiteral("transfer"), addrs, false, note);
+                                     });
+}
+
+void Wallet::burnCoins(const QString &amount, const QString &txid)
+{
+    if (m_watchOnly) {
+        emit error(tr("A view-only wallet can't burn coins"));
+        return;
+    }
+    QVariantMap args;
+    if (!amount.trimmed().isEmpty()) {
+        const auto atomic = m_engine->amountFromString(amount);
+        if (!atomic || *atomic == 0) {
+            emit error(tr("Invalid amount: %1").arg(amount));
+            return;
+        }
+        args[QStringLiteral("atomic")] = *atomic;
+    } else {
+        static const QRegularExpression hex(QStringLiteral("^[0-9a-fA-F]{64}$"));
+        if (!hex.match(txid.trimmed()).hasMatch()) {
+            emit error(tr("Enter an amount or a transaction ID"));
+            return;
+        }
+        args[QStringLiteral("txid")] = txid.trimmed().toLower();
+    }
+    const quint32 acct = quint32(m_account);
+    run<std::unique_ptr<IPendingTx>>(tr("Creating transaction…"),
+                                     [args, acct](IWallet &w) { return w.toolTransaction(QStringLiteral("burn"), args, PrioritySlow, acct); },
+                                     [this](std::unique_ptr<IPendingTx> tx) {
+                                         emitCreated(std::move(tx), QStringLiteral("burn"), {}, false,
+                                                     tr("Burned coins are destroyed. Nobody can ever get them back. The burned amount is public on the blockchain."));
+                                     });
+}
+
+void Wallet::setDescription(const QString &text)
+{
+    const QString d = text.trimmed();
+    if (d == m_description || m_releasing || !m_w)
+        return;
+    act([d](IWallet &w) {
+            if (!w.setAttribute(QString::fromLatin1(kDescriptionAttr), d))
+                throw std::runtime_error("Could not save the description");
+        },
+        0, tr("Description saved"));
+    m_description = d;
+    emit descriptionChanged();
+}
+
 void Wallet::createTransaction(const QVariantList &destinations, bool flash, const QString &tokenId)
 {
+    flash = flash && !m_watchOnly;   // a file to be signed elsewhere carries no flash request: don't pay for one
     std::optional<int> decimals;
     if (!tokenId.isEmpty()) {
         decimals = tokenDecimals(tokenId);
@@ -1240,28 +1409,10 @@ void Wallet::createTransaction(const QVariantList &destinations, bool flash, con
     }
     QStringList addrs;
     QList<quint64> amounts;
-    for (const auto &v : destinations) {
-        const auto m = v.toMap();
-        const QString a = m.value("address").toString().trimmed();
-        const auto amt = decimals ? bdx::parseUnits(m.value("amount").toString(), *decimals)
-                                  : m_engine->amountFromString(m.value("amount").toString());
-        if (!m_engine->addressValid(a, m_net)) {
-            emit error(tr("Invalid %1 address: %2").arg(netName().toLower(), a.left(14) + QStringLiteral("…")));
-            return;
-        }
-        if (!amt || *amt == 0) {
-            emit error(tr("Invalid amount: %1").arg(m.value("amount").toString()));
-            return;
-        }
-        addrs << a;
-        amounts << *amt;
-    }
-    if (addrs.isEmpty()) {
-        emit error(tr("Add at least one recipient"));
+    if (!parseDestinations(destinations, decimals, addrs, amounts))
         return;
-    }
     const quint32 acct = quint32(m_account);
-    const uint32_t prio = flash ? PriorityFlash : PriorityDefault;
+    const uint32_t prio = flash ? PriorityFlash : PrioritySlow;
     QString unit, amountText;
     if (decimals) {
         quint64 sum = 0;
@@ -1282,18 +1433,20 @@ void Wallet::createTransaction(const QVariantList &destinations, bool flash, con
 
 void Wallet::createSweepAll(bool flash)
 {
+    flash = flash && !m_watchOnly;   // a file to be signed elsewhere carries no flash request: don't pay for one
     const quint32 acct = quint32(m_account);
-    const uint32_t prio = flash ? PriorityFlash : PriorityDefault;
+    const uint32_t prio = flash ? PriorityFlash : PrioritySlow;
     run<std::unique_ptr<IPendingTx>>(tr("Creating sweep transaction…"),
                                      [prio, acct](IWallet &w) { return w.createSweepAll(prio, acct); },
                                      [this, flash](std::unique_ptr<IPendingTx> tx) {
                                          emitCreated(std::move(tx), QStringLiteral("sweep"), {m_primaryAddress}, flash,
-                                                     tr("Sends the entire unlocked balance of this account to its primary address."));
+                                                     tr("Sends the entire unlocked balance of this account, from all of its addresses, to the wallet's primary address."));
                                      });
 }
 
 void Wallet::sweep(const QString &what, const QString &address, bool flash)
 {
+    flash = flash && !m_watchOnly;   // a file to be signed elsewhere carries no flash request: don't pay for one
     const QString to = address.trimmed();
     if (!to.isEmpty() && !m_engine->addressValid(to, m_net)) {
         emit error(tr("Invalid %1 address: %2").arg(netName().toLower(), to.left(14) + QStringLiteral("…")));
@@ -1306,13 +1459,14 @@ void Wallet::sweep(const QString &what, const QString &address, bool flash)
         return;
     }
     const quint32 acct = quint32(m_account);
-    const uint32_t prio = flash ? PriorityFlash : PriorityDefault;
+    const uint32_t prio = flash ? PriorityFlash : PrioritySlow;
     const QString dest = to.isEmpty() ? this->address() : to;
     const QString where = to.isEmpty() ? tr("this account's address") : tr("the address above");
     QString unit, note;
     if (bdxOnly) {
         unit = QStringLiteral("BDX");
-        note = tr("Sends the entire unlocked BDX balance of this account to %1. Tokens stay.").arg(where);
+        note = tokensEnabled() ? tr("Sends the entire unlocked BDX balance of this account, from all of its addresses, to %1. Tokens stay.").arg(where)
+                               : tr("Sends the entire unlocked balance of this account, from all of its addresses, to %1.").arg(where);
     } else if (all) {
         unit = QString(QLatin1String(""));  // mixed: BDX and tokens
         note = tr("Sends the entire unlocked BDX balance and every token of this account to %1.").arg(where);
@@ -1339,7 +1493,8 @@ void Wallet::sweep(const QString &what, const QString &address, bool flash)
 
 void Wallet::estimateFee(int recipients, bool flash)
 {
-    const uint32_t prio = flash ? PriorityFlash : PriorityDefault;
+    flash = flash && !m_watchOnly;   // a file to be signed elsewhere carries no flash request: don't pay for one
+    const uint32_t prio = flash ? PriorityFlash : PrioritySlow;
     run<quint64>(QString(), [prio, recipients](IWallet &w) { return w.estimateFee(prio, quint32(std::max(1, recipients))); },
                  [this](quint64 fee) { emit feeEstimated(fee ? formatAtomic(fee, 6) : QStringLiteral("—")); });
 }
@@ -1348,6 +1503,11 @@ void Wallet::commitTransaction(PendingTransaction *tx)
 {
     if (!tx || !tx->raw() || m_releasing)
         return;
+    if (m_watchOnly) {
+        emit error(tr("A view-only wallet can't send. Save the transaction and sign it with the full wallet"));
+        emit transactionApprovalMissing();
+        return;
+    }
     // Never from behind the lock screen, whatever the approval setting says.
     if (auto *sec = Security::instance(); sec && sec->locked()) {
         emit error(tr("The wallet is locked"));
@@ -1400,7 +1560,7 @@ void Wallet::commitTransaction(PendingTransaction *tx)
                                                       self->m_registry->refreshToken(tokenOpId);
                                               });
                                       }
-                                      emit transactionCommitted(r.ok, r.ok ? tr("Transaction sent") : r.error, ids);
+                                      emit transactionCommitted(r.ok, r.ok ? tr("Transaction sent") : bdx::coreText(r.error), ids);
                                       if (guard)
                                           guard->deleteLater();
                                       refreshAll();
@@ -1470,6 +1630,89 @@ void Wallet::stake(const QString &masterNodeKey, const QString &amount)
                                      });
 }
 
+QVariantMap Wallet::parseRegistration(const QString &text) const
+{
+    auto bad = [](const QString &why) { return QVariantMap{{"error", why}}; };
+    QStringList t = text.simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    if (t.isEmpty())
+        return {};
+    const auto start = t.indexOf(QStringLiteral("register_master_node"));
+    if (start < 0)
+        return bad(tr("This is not a registration command. It starts with \"register_master_node\"."));
+    t = t.mid(start + 1);
+    // The signature ends the command; the node prints a few more sentences after it.
+    static const QRegularExpression sigRe(QStringLiteral("^[0-9a-fA-F]{128}$"));
+    const auto end = t.indexOf(sigRe);
+    if (end < 0)
+        return bad(tr("The command is incomplete: its signature is missing. Copy all of it."));
+    t = t.mid(0, end + 1);
+    // <operator cut> (<address> <portion>){1..4} <expiry> <node key> <signature>
+    if (t.size() < 6 || t.size() % 2 || t.size() > 12)
+        return bad(tr("The command is incomplete or has extra parts. Copy it again from your node."));
+
+    constexpr quint64 kPortions = 0xfffffffffffffffcULL;   // core's STAKING_PORTIONS: all of the stake
+    // A full stake, as core's get_staking_requirement: ten times more on a chain younger than block 56,500.
+    const quint64 tip = std::max(m_height, m_daemonHeight);
+    const long double kStake = (tip > 1 && tip < 56500 ? 100000.0L : 10000.0L) * kAtomicPerBdx;
+    bool ok = false;
+    const quint64 cut = t[0].toULongLong(&ok);
+    if (!ok || cut > kPortions)
+        return bad(tr("The operator's share in the command is not valid."));
+    QVariantList reserved;
+    long double left = 1.0L;
+    quint64 mine = 0;
+    for (qsizetype i = 1; i + 3 < t.size(); i += 2) {
+        if (!m_engine->addressValid(t[i], m_net))
+            return bad(tr("Not a %1 address: %2").arg(netName().toLower(), t[i].left(14) + QStringLiteral("…")));
+        const quint64 portion = t[i + 1].toULongLong(&ok);
+        if (!ok || portion == 0 || portion > kPortions)
+            return bad(tr("An amount in the command is not valid."));
+        const long double share = (long double)portion / (long double)kPortions;
+        left -= share;
+        const quint64 atomic = quint64(share * kStake + 0.5L);
+        if (i == 1)
+            mine = atomic;
+        reserved << QVariantMap{{"address", t[i]}, {"amount", formatAtomic(atomic, 4)}, {"mine", t[i] == m_primaryAddress}};
+    }
+    if (left < -1e-9L)
+        return bad(tr("The amounts in the command add up to more than the full stake."));
+    if (t[1] != m_primaryAddress)
+        return bad(tr("This command is for another wallet. The first address must be this wallet's primary address."));
+    const qint64 expires = t[t.size() - 3].toLongLong(&ok);
+    if (!ok || expires <= 0)
+        return bad(tr("The expiry time in the command is not valid."));
+    if (expires <= QDateTime::currentSecsSinceEpoch() + 600)   // core's own margin
+        return bad(tr("This command has expired. Run prepare_registration on your node again."));
+    const QString key = t[t.size() - 2].toLower();
+    if (!m_engine->masterNodeKeyValid(key))
+        return bad(tr("The master node key in the command is not valid."));
+    return {{"command", QStringLiteral("register_master_node ") + t.join(QLatin1Char(' '))},
+            {"key", key},
+            {"cut", QString::number(double((long double)cut / (long double)kPortions * 100.0L), 'f', 2)},
+            {"stake", formatAtomic(mine, 4)},
+            {"reserved", reserved},
+            {"open", left > 1e-6L ? formatAtomic(quint64(left * kStake + 0.5L), 4) : QString()},
+            {"expires", QDateTime::fromSecsSinceEpoch(expires).toString(QStringLiteral("yyyy-MM-dd HH:mm"))}};
+}
+
+void Wallet::registerMasterNode(const QString &text)
+{
+    const QVariantMap reg = parseRegistration(text);
+    const QString command = reg.value("command").toString();
+    if (command.isEmpty()) {
+        emit error(reg.contains("error") ? reg.value("error").toString() : tr("Paste the registration command from your node"));
+        return;
+    }
+    const QString key = reg.value("key").toString(), open = reg.value("open").toString();
+    run<std::unique_ptr<IPendingTx>>(tr("Preparing registration…"), [command](IWallet &w) { return w.registerMasterNode(command); },
+                                     [this, key, open](std::unique_ptr<IPendingTx> tx) {
+                                         emitCreated(std::move(tx), QStringLiteral("register"), {key}, false,
+                                                     (open.isEmpty() ? QString()
+                                                                     : tr("The node starts once others have staked the remaining %1 BDX.").arg(open) + QLatin1Char(' '))
+                                                         + tr("Your stake stays in your wallet but is locked until you request an unlock."));
+                                     });
+}
+
 void Wallet::requestStakeUnlock(const QString &masterNodeKey)
 {
     const QString key = masterNodeKey.trimmed();
@@ -1492,6 +1735,154 @@ void Wallet::requestStakeUnlock(const QString &masterNodeKey)
                            });
 }
 
+// --- tools -----------------------------------------------------------------------------------
+
+static QString localFile(const QString &v)
+{
+    const QUrl u(v);
+    return u.isLocalFile() ? u.toLocalFile() : v;
+}
+
+void Wallet::runTool(const QString &op, const QVariantMap &given)
+{
+    if (auto *sec = Security::instance(); sec && sec->locked())
+        return;
+    // Like the command line wallet, which asks for the password before each of these.
+    static const QSet<QString> kPasswordTools{QStringLiteral("spendProof"), QStringLiteral("reserveProof"), QStringLiteral("exportKeyImages"),
+                                              QStringLiteral("createViewOnly"), QStringLiteral("signUnsigned"), QStringLiteral("submitSigned"),
+                                              QStringLiteral("encryptedSeed"), QStringLiteral("signAs"), QStringLiteral("signFile")};
+    QVariantMap args = given;
+    const QString password = args.take(QStringLiteral("password")).toString();
+    for (const char *k : {"file", "out"})
+        if (args.contains(QLatin1String(k)))
+            args[QLatin1String(k)] = localFile(args.value(QLatin1String(k)).toString());
+    IEngine *engine = m_engine;
+    const QString keys = m_path + QStringLiteral(".keys");
+    const bool check = kPasswordTools.contains(op);
+    if (m_releasing || !m_w)
+        return;
+    const bool sending = op == QLatin1String("submitSigned");
+    if (sending)
+        m_committing = true;   // like commitTransaction: closing must not cut the request short
+    auto *committing = &m_committing;
+    run<QVariantMap>(sending ? tr("Broadcasting transaction…") : tr("Working…"),
+                     [=](IWallet &w) -> QVariantMap {
+                         struct Done { std::atomic<bool> *f; ~Done() { if (f) *f = false; } } done{sending ? committing : nullptr};
+                         if (check && !engine->verifyPassword(keys, password))
+                             return {{"error", tr("Wrong password")}};
+                         // What was shown to the user is what gets signed. Core reads a private copy, so nobody can swap the
+                         // file between the check and the signing.
+                         QVariantMap use = args;
+                         QTemporaryFile copy;
+                         QByteArray hash;
+                         if (!engine->isDemo() && (op == QLatin1String("loadUnsigned") || op == QLatin1String("signUnsigned"))) {
+                             QFile in(args.value(QStringLiteral("file")).toString());
+                             if (!in.open(QIODevice::ReadOnly) || in.size() > 256 * 1024 * 1024 || !copy.open())
+                                 return {{"error", tr("Could not read the file")}};
+                             const QByteArray data = in.readAll();
+                             if (copy.write(data) != data.size())
+                                 return {{"error", tr("Could not read the file")}};
+                             copy.close();
+                             hash = QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex();
+                             if (op == QLatin1String("signUnsigned") && hash != args.value(QStringLiteral("hash")).toByteArray())
+                                 return {{"error", tr("The file has changed since it was opened. Open it again")}};
+                             use[QStringLiteral("file")] = copy.fileName();
+                         }
+                         QVariantMap r = w.tool(op, use);
+                         if (r.contains(QStringLiteral("error")))
+                             return r;
+                         if (op == QLatin1String("loadUnsigned"))
+                             r.insert(QStringLiteral("hash"), hash);
+                         static const QSet<QString> changes{QStringLiteral("importKeyImages"), QStringLiteral("importOutputs"), QStringLiteral("rescanSpent"),
+                                                            QStringLiteral("setTxKey"), QStringLiteral("freeze"), QStringLiteral("submitSigned")};
+                         if (changes.contains(op))
+                             w.store();
+                         r.insert(QStringLiteral("ok"), true);
+                         return r;
+                     },
+                     [this, op, chosen = given.value(QStringLiteral("file")).toString()](QVariantMap r) {
+                         if (r.isEmpty())
+                             return;   // it threw; run() has shown the message
+                         if (op == QLatin1String("signFile") || op == QLatin1String("verifyFile"))
+                             r.insert(QStringLiteral("file"), chosen);   // so that the page can tell which file it was
+                         if (r.contains(QStringLiteral("error")))
+                             r[QStringLiteral("error")] = friendlyError(r.value(QStringLiteral("error")).toString());
+                         if (op == QLatin1String("coins"))
+                             r[QStringLiteral("coins")] = [this, list = r.value(QStringLiteral("coins")).toList()]() mutable {
+                                 for (QVariant &v : list) {   // token coins in the token's own unit
+                                     QVariantMap c = v.toMap();
+                                     const QString id = c.value(QStringLiteral("tokenId")).toString();
+                                     c[QStringLiteral("unit")] = id.isEmpty() ? QStringLiteral("BDX") : tokenMeta(id).value(QStringLiteral("ticker")).toString();
+                                     if (!id.isEmpty()) {
+                                         const auto d = tokenDecimals(id);
+                                         c[QStringLiteral("amount")] = d ? bdx::formatUnits(c.value(QStringLiteral("atomic")).toULongLong(), *d, 4) : QStringLiteral("—");
+                                     }
+                                     v = c;
+                                 }
+                                 return list;
+                             }();
+                         emit toolDone(op, r);
+                         if (r.contains(QStringLiteral("ok"))
+                             && (op == QLatin1String("importKeyImages") || op == QLatin1String("importOutputs") || op == QLatin1String("rescanSpent")
+                                 || op == QLatin1String("freeze") || op == QLatin1String("submitSigned")))
+                             refreshAll();
+                     });
+}
+
+void Wallet::toolTransaction(const QString &op, const QVariantMap &given, bool flash)
+{
+    flash = flash && !m_watchOnly;   // a file to be signed elsewhere carries no flash request: don't pay for one
+    QVariantMap args = given;
+    QString to = args.value(QStringLiteral("address")).toString().trimmed();
+    if (to.isEmpty())
+        to = address();
+    if (!m_engine->addressValid(to, m_net)) {
+        emit error(tr("Invalid %1 address: %2").arg(netName().toLower(), to.left(14) + QStringLiteral("…")));
+        return;
+    }
+    args[QStringLiteral("address")] = to;
+    QString note;
+    if (op == QLatin1String("sweepBelow")) {
+        const auto limit = m_engine->amountFromString(args.value(QStringLiteral("amount")).toString());
+        if (!limit || *limit == 0) {
+            emit error(tr("Enter the amount below which coins are sent"));
+            return;
+        }
+        args[QStringLiteral("threshold")] = *limit;
+        note = tr("Sends every unlocked coin of this account that is smaller than %1 BDX. This shows on the blockchain that its addresses belong together.").arg(formatAtomic(*limit, 9));
+    } else if (op == QLatin1String("sweepCoin")) {
+        note = tr("Sends this one coin, whole. The fee is taken from it.");
+    } else {
+        note = tr("Sends old coins that can't be mixed with others back to this wallet.");
+    }
+    const quint32 acct = quint32(m_account);
+    const uint32_t prio = flash ? PriorityFlash : PrioritySlow;
+    run<std::unique_ptr<IPendingTx>>(tr("Creating transaction…"),
+                                     [op, args, prio, acct](IWallet &w) { return w.toolTransaction(op, args, prio, acct); },
+                                     [this, to, flash, note](std::unique_ptr<IPendingTx> tx) {
+                                         emitCreated(std::move(tx), QStringLiteral("sweep"), {to}, flash, note);
+                                     });
+}
+
+void Wallet::saveUnsignedTransaction(PendingTransaction *tx, const QUrl &file)
+{
+    if (!tx || !tx->raw() || !file.isLocalFile())
+        return;
+    IPendingTx *raw = tx->raw();
+    QPointer<PendingTransaction> guard(tx);
+    const QString path = file.toLocalFile();
+    run<QString>(tr("Saving…"),
+                 [raw, path](IWallet &) { return raw->saveUnsigned(path) ? QStringLiteral("ok") : QStringLiteral("!") + raw->errorString(); },
+                 [this, guard, path](QString r) {
+                     if (r == QLatin1String("ok"))
+                         emit info(tr("Saved %1. Sign it with the wallet that has the spend key, then submit it here").arg(QFileInfo(path).fileName()));
+                     else if (!r.isEmpty())
+                         emit error(tr("Could not save the transaction. %1").arg(friendlyError(r.mid(1))));
+                     if (guard)
+                         guard->deleteLater();
+                 });
+}
+
 // --- BNS -------------------------------------------------------------------------------------
 
 static BnsRequest bnsFromMap(const QVariantMap &m)
@@ -1510,6 +1901,13 @@ static BnsRequest bnsFromMap(const QVariantMap &m)
     return r;
 }
 
+// "2y" -> "2 years"
+static QString yearsText(const QString &years)
+{
+    //: how long a name is registered for; used in "Registers name.bdx for %1" and "Extends name.bdx by %1"
+    return Wallet::tr("%n year(s)", "", years.chopped(1).toInt());
+}
+
 void Wallet::buyBns(const QVariantMap &fields)
 {
     BnsRequest req = bnsFromMap(fields);
@@ -1521,7 +1919,7 @@ void Wallet::buyBns(const QVariantMap &fields)
     run<std::unique_ptr<IPendingTx>>(tr("Preparing BNS purchase…"), [req, acct](IWallet &w) { return w.buyBns(req, acct); },
                                      [this, req](std::unique_ptr<IPendingTx> tx) {
                                          emitCreated(std::move(tx), QStringLiteral("bns-buy"), {req.name}, false,
-                                                     tr("Registers %1 for %2. The BNS fee is burned.").arg(req.name, req.years));
+                                                     tr("Registers %1 for %2. The BNS fee is burned.").arg(req.name, yearsText(req.years)));
                                      });
 }
 
@@ -1531,7 +1929,7 @@ void Wallet::renewBns(const QString &name, const QString &years)
     run<std::unique_ptr<IPendingTx>>(tr("Preparing BNS renewal…"), [name, years, acct](IWallet &w) { return w.renewBns(name, years, acct); },
                                      [this, name, years](std::unique_ptr<IPendingTx> tx) {
                                          emitCreated(std::move(tx), QStringLiteral("bns-renew"), {name}, false,
-                                                     tr("Extends %1 by %2.").arg(name, years));
+                                                     tr("Extends %1 by %2.").arg(name, yearsText(years)));
                                      });
 }
 

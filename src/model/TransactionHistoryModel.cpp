@@ -22,6 +22,7 @@ QString TransactionHistoryModel::kindName(const TxRecord &t)
     case TxRecord::Kind::MasterNodeReward: return QStringLiteral("reward");
     case TxRecord::Kind::Stake: return QStringLiteral("stake");
     case TxRecord::Kind::Bns: return QStringLiteral("bns");
+    case TxRecord::Kind::Burn: return QStringLiteral("burn");
     case TxRecord::Kind::TokenRegister: return QStringLiteral("token-register");
     case TxRecord::Kind::TokenMint: return QStringLiteral("token-mint");
     case TxRecord::Kind::TokenBurn: return QStringLiteral("token-burn");

@@ -33,7 +33,10 @@
 #include <QThread>
 #include <cmath>
 #include <QQuickWindow>
+#include "Language.h"
+
 #include <QElapsedTimer>
+#include <QJsonObject>
 #include <QEventLoop>
 #include <QFutureWatcher>
 #include <QPointer>
@@ -83,6 +86,10 @@ public:
         }
         if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("tokens")) {
             startDemoTokens();
+            return;
+        }
+        if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("languages")) {
+            startLanguages();
             return;
         }
         if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("ui")) {
@@ -182,11 +189,39 @@ public:
         });
         step(1500, [S] { S("p00-syncing"); });
         step(9000, [] {});
-        for (const char *p : {"overview", "send", "receive", "history", "staking", "bns", "tokens", "contacts", "settings"}) {
+        for (const char *p : {"overview", "send", "receive", "history", "staking", "bns", "tokens", "contacts", "tools", "settings"}) {
             const QString page = QString::fromLatin1(p);
             step(100, [this, page] { setProp("page", page); });
             step(900, [this, pfx, page] { shootScrolled(pfx + QStringLiteral("p-") + page); });
         }
+        // The Tools page's sections, and a registration command being read back.
+        step(100, [this] { setProp("page", "tools"); });
+        for (const char *sec : {"offline", "coins", "files", "more"}) {
+            const QString section = QString::fromLatin1(sec);
+            step(300, [this, section] { if (auto *p = pageWith("section")) p->setProperty("section", section); });
+            step(1200, [this, pfx, section] { shootScrolled(pfx + QStringLiteral("t-") + section); });
+        }
+        step(100, [this] { setProp("page", "staking"); });
+        step(500, [this] {
+            if (auto *f = named("regCommand"))
+                f->setProperty("text", QStringLiteral("Run this command in the operator wallet:\n\nregister_master_node 1844674407370955161 %1 18446744073709551612 %2 %3 %4\n\nThis registration expires in 2 weeks.")
+                                           .arg(m_mgr.wallet()->primaryAddress()).arg(QDateTime::currentSecsSinceEpoch() + 1209600)
+                                           .arg(QString(64, QLatin1Char('a')), QString(128, QLatin1Char('b'))));
+        });
+        step(500, [this, pfx] { shootScrolled(pfx + QStringLiteral("t-register")); });
+        step(100, [this] { m_mgr.wallet()->setDescription(QStringLiteral("Savings for the workshop")); setProp("page", "send"); });
+        step(500, [this] { if (auto *s = named("lockSwitch")) QMetaObject::invokeMethod(s, "click"); });
+        step(200, [this] { if (auto *b = named("lockBlocks")) b->setProperty("text", QStringLiteral("20160")); });
+        step(600, [this, pfx] { shootScrolled(pfx + QStringLiteral("t-lock")); });
+        step(100, [this] {
+            check(named("lockSwitch") && named("lockSwitch")->property("checked").toBool(), "the time lock can be switched on");
+            js(QStringLiteral("App.go('send', { address: '%1' })").arg(m_mgr.wallet()->primaryAddress()));
+        });
+        step(500, [this] {
+            check(named("lockSwitch") && !named("lockSwitch")->property("checked").toBool(), "a payment to a contact starts without the last one's lock");
+            setProp("page", "settings");
+        });
+        step(600, [this, pfx] { shootScrolled(pfx + QStringLiteral("t-description")); });
         // Smooth wheel scrolling: one notch on the settings page glides (part-way after 60 ms, about 110 px at the end).
         step(100, [this] { setProp("page", "settings"); });
         step(700, [this] {
@@ -287,6 +322,18 @@ public:
     QObject *named(const char *n) const
     {
         return m_engine.rootObjects().isEmpty() ? nullptr : m_engine.rootObjects().first()->findChild<QObject *>(QString::fromLatin1(n));
+    }
+    QQuickItem *pageWith(const char *property)
+    {
+        QQuickItem *hit = nullptr;
+        std::function<void(QQuickItem *)> find = [&](QQuickItem *it) {
+            if (it->metaObject()->indexOfProperty(property) >= 0)
+                hit = it;
+            for (QQuickItem *c : it->childItems())
+                find(c);
+        };
+        find(qobject_cast<QQuickWindow *>(m_engine.rootObjects().first())->contentItem());
+        return hit;
     }
     void openNamed(const char *n)
     {
@@ -588,7 +635,7 @@ public:
         });
         t->start(100);
         const QStringList pages{QStringLiteral("overview"), QStringLiteral("send"), QStringLiteral("receive"), QStringLiteral("history"),
-                                QStringLiteral("staking"), QStringLiteral("bns"), QStringLiteral("tokens"), QStringLiteral("contacts"),
+                                QStringLiteral("staking"), QStringLiteral("bns"), QStringLiteral("tokens"), QStringLiteral("contacts"), QStringLiteral("tools"),
                                 QStringLiteral("settings"), QStringLiteral("overview")};
         auto tourPages = [this, pages](int ms) {
             for (const QString &p : pages)
@@ -1232,6 +1279,680 @@ public:
             m_mgr.closeWallet();
         });
         step(1500, [this] {
+            qInfo("tour: %s (%d failure%s)", m_failures ? "FAILED" : "OK", m_failures, m_failures == 1 ? "" : "s");
+            QCoreApplication::exit(m_failures ? 1 : 0);
+        });
+        next();
+    }
+
+    // One Tools operation, and what it answered.
+    void tool(int ms, const char *op, std::function<QVariantMap()> args, std::function<void(const QVariantMap &)> then)
+    {
+        step(200, [this, op, args, then] {
+            auto got = std::make_shared<bool>(false);
+            m_toolGot = got;
+            const QString name = QString::fromLatin1(op);
+            auto conn = std::make_shared<QMetaObject::Connection>();
+            *conn = connect(m_mgr.wallet(), &Wallet::toolDone, this, [conn, got, name, then](const QString &o, const QVariantMap &r) {
+                if (o != name)
+                    return;
+                disconnect(*conn);
+                *got = true;
+                qInfo("tour:   %s -> %s", qPrintable(o), qPrintable(r.value("error").toString().left(150)));
+                then(r);
+            });
+            m_mgr.wallet()->runTool(name, args());
+        });
+        auto took = std::make_shared<QElapsedTimer>();
+        step(0, [took] { took->start(); });
+        waitFor(100, qMax(30, ms / 1000), [this] { return *m_toolGot; });
+        step(0, [this, op, took] {
+            if (took->elapsed() > 1000)
+                qInfo("tour:   %s took %lld ms", op, static_cast<long long>(took->elapsed()));
+            check(*m_toolGot, op);
+        });
+    }
+
+    // BELDEX_GUI_TOUR=cli (real build, testnet; BELDEX_GUI_TOUR_NODE, BELDEX_GUI_TOUR_SEED_A: a funded wallet on a private chain that
+    // is being mined, BELDEX_GUI_TOUR_REG: a file with its node's registration command for that wallet). The Tools page's work
+    // and registering a master node, with real transactions, and a view-only wallet with offline signing.
+    void startCli()
+    {
+        const QString dir = tourWalletDir(), pw = QStringLiteral("violet-orbit-lantern-42");
+        setAppSetting("testnetNodeMode", QStringLiteral("remote"));
+        setAppSetting("testnetNode", qEnvironmentVariable("BELDEX_GUI_TOUR_NODE"));
+        setAppSetting("nodeTrusted", true);
+        // Change is locked for 10 blocks: wait (up to 3 minutes) until most of the coins can be spent again.
+        auto unlocked = [this] {
+            for (int i = 0; i < 60; ++i)
+                step(3000, [this] {
+                    if (m_mgr.wallet() && m_mgr.wallet()->unlockedBalance().size() > 8)
+                        while (m_i < m_steps.size() && m_steps[m_i].first == 3000)
+                            ++m_i;
+                });
+        };
+        auto st = std::make_shared<QVariantMap>();
+        auto w = [this] { return m_mgr.wallet(); };
+        auto pay = [this, w](std::function<void()> start, std::function<void(PendingTransaction *)> look) {
+            step(300, [this, w, start, look] {
+                m_tx = nullptr;
+                disconnect(m_payConn);   // one that was refused never came
+                disconnect(m_errConn);
+                m_payConn = connect(w(), &Wallet::transactionCreated, this, [this, look](PendingTransaction *tx) { m_tx = tx; look(tx); }, Qt::SingleShotConnection);
+                m_errConn = connect(w(), &Wallet::error, this, [](const QString &e) { qInfo("tour:   wallet: %s", qPrintable(e.left(200))); });
+                start();
+            });
+        };
+        auto send = [this, w, st] {
+            step(6000, [this, w, st] {
+                connect(w(), &Wallet::transactionCommitted, this, [this, st](bool ok, const QString &m, const QStringList &ids) {
+                    check(ok, qPrintable(QStringLiteral("sent: ") + m.left(90)));
+                    (*st)["txid"] = ids.value(0);
+                }, Qt::SingleShotConnection);
+                Security::instance()->approveWithPassword(QStringLiteral("violet-orbit-lantern-42"));
+            });
+            step(2500, [this, w] { if (m_tx) w()->commitTransaction(m_tx); });
+        };
+        step(1500, [this, dir, pw] { m_mgr.restoreFromSeed(dir, QStringLiteral("full"), pw, qEnvironmentVariable("BELDEX_GUI_TOUR_SEED_A"), 1, 0, {}); });
+        step(12000, [this, w] {
+            check(w() && w()->synchronized() && w()->unlockedBalance() != QLatin1String("0.00"), "synced, with coins");
+            qInfo("tour:   unlocked %s", qPrintable(w()->unlockedBalance()));
+        });
+        // --- a master node of our own
+        step(100, [this, w, st] {
+            QFile f(qEnvironmentVariable("BELDEX_GUI_TOUR_REG"));
+            check(f.open(QIODevice::ReadOnly), "registration command file");
+            const QString cmd = QString::fromUtf8(f.readAll());
+            const QVariantMap r = w()->parseRegistration(QStringLiteral("Run this command in the operator wallet:\n\n") + cmd + QStringLiteral("\n\nThis registration expires soon."));
+            qInfo("tour:   %s", qPrintable(QString::fromUtf8(QJsonDocument::fromVariant(r).toJson(QJsonDocument::Compact)).left(500)));
+            // (A private chain is shorter than 56,500 blocks: a full stake is then shown as 100,000 BDX, core's rule.)
+            check(!r.contains("error") && r.value("stake").toString().endsWith(QLatin1String("0,000.00")) && r.value("open").toString().isEmpty(), "the node's own output is understood");
+            check(w()->parseRegistration(cmd.left(cmd.size() - 40)).contains("error"), "a cut-off command is refused");
+            QString forged = cmd.simplified();
+            forged[forged.size() - 1] = forged.back() == QLatin1Char('0') ? QLatin1Char('1') : QLatin1Char('0');
+            (*st)["cmd"] = cmd;
+            (*st)["forged"] = forged;
+        });
+        pay([w, st] { w()->registerMasterNode(st->value("forged").toString()); }, [this](PendingTransaction *) { check(false, "a forged signature is refused"); });
+        step(5000, [this] { check(!m_tx, "a changed signature prepares nothing"); });
+        pay([w, st] { w()->registerMasterNode(st->value("cmd").toString()); }, [this](PendingTransaction *tx) {
+            qInfo("tour:   %s %s fee %s", qPrintable(tx->kind()), qPrintable(tx->amount()), qPrintable(tx->fee()));
+            check(tx->kind() == QLatin1String("register") && tx->amount() == QLatin1String("10,000.00"), "registration prepared: 10,000 BDX");
+        });
+        send();
+        step(80000, [this, w] {
+            const QVariantMap s = w()->stakes().value(0).toMap();
+            check(w()->stakes().size() == 1 && s.value("amount") == QLatin1String("10,000.00") && s.value("state") == QLatin1String("active"), "the node is registered and shows as our stake");
+        });
+        unlocked();
+        // --- pay a new subaddress, slow fee, and prove it
+        step(100, [w] { w()->addSubaddress(QStringLiteral("proofs")); });
+        step(2500, [st, w] { (*st)["to"] = w()->subaddresses().value(1).toMap().value("address"); });
+        pay([w, st] { w()->createTransaction({QVariantMap{{"address", st->value("to")}, {"amount", "12.5"}}}, true); }, [st](PendingTransaction *tx) { (*st)["flash"] = tx->fee(); });
+        step(5000, [this, w] { closeNamed("confirmDialog"); });
+        pay([w, st] { w()->createTransaction({QVariantMap{{"address", st->value("to")}, {"amount", "12.5"}}}, false); }, [this, st](PendingTransaction *tx) {
+            const double slow = tx->fee().toDouble(), flash = st->value("flash").toString().toDouble();
+            qInfo("tour:   fee %f, flash %f", slow, flash);
+            check(slow > 0 && flash > 2.5 * slow && flash < 3.5 * slow, "a normal payment costs a third of a flash one");
+        });
+        send();
+        step(5000, [] {});
+        unlocked();
+        step(4000, [] {});
+        tool(9000, "txProof", [st] { return QVariantMap{{"txid", st->value("txid")}, {"address", st->value("to")}, {"message", "for the shop"}}; }, [this, st](const QVariantMap &r) { check(r.value("proof").toString().size() > 80, "payment proof made"); (*st)["p1"] = r.value("proof"); });
+        tool(9000, "checkTxProof", [st] { return QVariantMap{{"txid", st->value("txid")}, {"address", st->value("to")}, {"message", "for the shop"}, {"proof", st->value("p1")}}; }, [this](const QVariantMap &r) { qInfo("tour:   received %s", qPrintable(r.value("received").toString())); check(r.value("good").toBool() && r.value("received").toString() == QLatin1String("12.50"), "payment proof holds: 12.50 BDX"); });
+        tool(9000, "checkTxProof", [st] { return QVariantMap{{"txid", st->value("txid")}, {"address", st->value("to")}, {"message", "for another shop"}, {"proof", st->value("p1")}}; }, [this](const QVariantMap &r) { check(!r.value("good").toBool(), "and not with another message"); });
+        tool(9000, "spendProof", [st] { return QVariantMap{{"txid", st->value("txid")}, {"message", "m"}, {"password", "wrong-password"}}; }, [this](const QVariantMap &r) { check(r.contains("error"), "a sender proof needs the right password"); });
+        tool(9000, "spendProof", [st, pw] { return QVariantMap{{"txid", st->value("txid")}, {"message", "m"}, {"password", pw}}; }, [this, st](const QVariantMap &r) { check(!r.contains("error"), "sender proof made"); (*st)["p2"] = r.value("proof"); });
+        tool(9000, "checkSpendProof", [st] { return QVariantMap{{"txid", st->value("txid")}, {"message", "m"}, {"proof", st->value("p2")}}; }, [this](const QVariantMap &r) { check(r.value("good").toBool(), "sender proof holds"); });
+        tool(9000, "reserveProof", [pw] { return QVariantMap{{"amount", "100"}, {"account", 0}, {"message", "r"}, {"password", pw}}; }, [this, st](const QVariantMap &r) { check(!r.contains("error"), "balance proof made"); (*st)["p3"] = r.value("proof"); });
+        tool(9000, "checkReserveProof", [st, w] { return QVariantMap{{"address", w()->primaryAddress()}, {"message", "r"}, {"proof", st->value("p3")}}; }, [this](const QVariantMap &r) { qInfo("tour:   total %s spent %s", qPrintable(r.value("total").toString()), qPrintable(r.value("spent").toString())); check(r.value("good").toBool(), "balance proof holds"); });
+        // --- coins
+        tool(9000, "coins", [] { return QVariantMap{}; }, [this, st](const QVariantMap &r) {
+            const QVariantList l = r.value("coins").toList();
+            for (const QVariant &v : l) {
+                const QVariantMap c = v.toMap();
+                qInfo("tour:   coin %s #%d/%d %s", qPrintable(c.value("amount").toString()), c.value("account").toInt(), c.value("index").toInt(), c.value("unlocked").toBool() ? "ready" : "locked");
+                if (c.value("amount") == QLatin1String("12.50"))
+                    (*st)["coin"] = c;
+            }
+            check(st->contains("coin"), "the 12.50 BDX coin is listed");
+        });
+        auto ki = [st] { return st->value("coin").toMap().value("keyImage"); };
+        tool(9000, "freeze", [ki] { return QVariantMap{{"keyImage", ki()}, {"on", true}}; }, [this](const QVariantMap &r) { check(!r.contains("error"), "frozen"); });
+        pay([w, ki] { w()->toolTransaction(QStringLiteral("sweepCoin"), {{"keyImage", ki()}}, false); }, [this](PendingTransaction *) { check(false, "a frozen coin can't be sent"); });
+        step(4000, [this] { check(!m_tx, "a frozen coin is not spent"); });
+        tool(9000, "freeze", [ki] { return QVariantMap{{"keyImage", ki()}, {"on", false}}; }, [this](const QVariantMap &r) { check(!r.contains("error"), "unfrozen"); });
+        pay([w, ki] { w()->toolTransaction(QStringLiteral("sweepCoin"), {{"keyImage", ki()}}, false); }, [this](PendingTransaction *tx) { check(tx->amount().startsWith(QLatin1String("12.4")), "that coin alone is sent"); });
+        step(5000, [this, w] { check(m_tx, "single coin prepared"); closeNamed("confirmDialog"); });
+        pay([w] { w()->toolTransaction(QStringLiteral("sweepBelow"), {{"amount", "13"}}, false); }, [](PendingTransaction *tx) { qInfo("tour:   below 13: %s", qPrintable(tx->amount())); });
+        step(6000, [this, w] { check(m_tx, "small coins prepared"); closeNamed("confirmDialog"); });
+        // --- addresses, signing, seed
+        tool(9000, "integrated", [] { return QVariantMap{{"paymentId", "0123456789abcdef"}}; }, [this](const QVariantMap &r) { check(m_mgr.addressValid(r.value("address").toString(), 1), "integrated address"); });
+        tool(9000, "signAs", [pw] { return QVariantMap{{"message", "hello"}, {"account", 0}, {"index", 1}, {"password", pw}}; }, [this, st, w](const QVariantMap &r) {
+            check(w()->verifyMessage(QStringLiteral("hello"), st->value("to").toString(), r.value("signature").toString()), "signed as subaddress 1");
+        });
+        tool(9000, "encryptedSeed", [pw] { return QVariantMap{{"passphrase", "extra"}, {"password", pw}}; }, [this, st](const QVariantMap &r) { check(r.value("seed").toString().split(QLatin1Char(' ')).size() == 25, "encrypted seed"); (*st)["eseed"] = r.value("seed"); });
+        tool(9000, "bnsLookup", [] { return QVariantMap{{"name", "nobody-has-this.bdx"}}; }, [this](const QVariantMap &r) { check(r.contains("found") && !r.value("found").toBool(), "an unregistered name"); });
+        tool(9000, "ring", [st] { return QVariantMap{{"txid", st->value("txid")}}; }, [](const QVariantMap &r) { qInfo("tour:   rings %d", int(r.value("rings").toList().size())); });
+        // --- a view-only copy, key images, and signing offline
+        auto file = [dir](const char *n) { return dir + QLatin1Char('/') + QLatin1String(n); };
+        tool(9000, "createViewOnly", [file, pw] { return QVariantMap{{"file", file("watch")}, {"newPassword", pw}, {"password", pw}}; }, [this](const QVariantMap &r) { check(!r.contains("error"), "view-only copy made"); });
+        tool(9000, "exportKeyImages", [file, pw] { return QVariantMap{{"file", file("ki")}, {"password", pw}}; }, [this](const QVariantMap &r) { check(!r.contains("error"), "key images exported"); });
+        step(100, [st, w] { (*st)["balance"] = w()->balance(); });
+        step(300, [this] { m_mgr.closeWallet(); });
+        step(3001, [this, file, pw] { m_mgr.openWallet(file("watch"), pw, 1); });
+        step(15000, [this, w] { check(w() && w()->watchOnly() && w()->synchronized(), "the copy opens, view-only, and syncs"); Security::instance()->lock(); });
+        step(500, [pw] { Security::instance()->unlockWithPassword(pw); });
+        step(4000, [this] { check(!Security::instance()->locked(), "a view-only wallet unlocks with its password"); });
+        tool(9000, "importKeyImages", [file] { return QVariantMap{{"file", file("ki")}}; }, [this, st](const QVariantMap &r) { qInfo("tour:   spent %s unspent %s", qPrintable(r.value("spent").toString()), qPrintable(r.value("unspent").toString())); check(!r.contains("error") && r.value("unspent").toString().size() > 8, "key images imported"); (*st)["unspent"] = r.value("unspent"); });
+        step(4000, [this, st, w] { qInfo("tour:   copy %s, full %s", qPrintable(w()->balance()), qPrintable(st->value("balance").toString())); 
+            // A few blocks are mined meanwhile (6.25 BDX each), so compare to within 200 BDX of 1.4 billion.
+            auto n = [](QString v) { return v.remove(QLatin1Char(',')).toDouble(); };
+            check(qAbs(n(w()->balance()) - n(st->value("balance").toString())) < 200 && qAbs(n(w()->balance()) - n(st->value("unspent").toString())) < 200, "its balance now is the full wallet's"); });
+        tool(9000, "exportOutputs", [file] { return QVariantMap{{"file", file("outs")}}; }, [this](const QVariantMap &r) { check(!r.contains("error"), "outputs exported"); });
+        pay([w, st] { w()->createTransaction({QVariantMap{{"address", qEnvironmentVariable("BELDEX_GUI_TOUR_OTHER")}, {"amount", "3.25"}}, QVariantMap{{"address", st->value("to")}, {"amount", "1"}}}, false); }, [](PendingTransaction *) {});
+        step(7000, [this, w, file] {
+            check(m_tx, "the view-only wallet prepares a payment");
+            if (m_tx) w()->saveUnsignedTransaction(m_tx, QUrl::fromLocalFile(file("unsigned")));
+        });
+        step(3001, [this, file] { check(QFile::exists(file("unsigned")), "saved unsigned"); m_mgr.closeWallet(); });
+        step(3001, [this, dir, pw] { m_mgr.openWallet(m_mgr.walletPath(dir, QStringLiteral("full")), pw, 1); });
+        step(9000, [] {});
+        tool(9000, "importOutputs", [file] { return QVariantMap{{"file", file("outs")}}; }, [this](const QVariantMap &r) { check(!r.contains("error"), "outputs imported"); });
+        tool(9000, "loadUnsigned", [file] { return QVariantMap{{"file", file("unsigned")}}; }, [this, st](const QVariantMap &r) { qInfo("tour:   unsigned %s to %s", qPrintable(r.value("amount").toString()), qPrintable(r.value("to").toList().value(0).toMap().value("address").toString().left(20))); check(r.value("amount").toString() == QLatin1String("3.25") && r.value("to").toList().size() == 1 && r.value("to").toList().first().toMap().value("address").toString() == qEnvironmentVariable("BELDEX_GUI_TOUR_OTHER"), "it pays 3.25 BDX to the other wallet, and only that leaves"); (*st)["hash"] = r.value("hash"); });
+        tool(9000, "signUnsigned", [file, pw] { return QVariantMap{{"file", file("unsigned")}, {"out", file("signed")}, {"hash", "00"}, {"password", pw}}; }, [this](const QVariantMap &r) { check(r.contains("error"), "a file changed since it was shown is not signed"); });
+        tool(9000, "signUnsigned", [file, pw, st] { return QVariantMap{{"file", file("unsigned")}, {"out", file("signed")}, {"hash", st->value("hash")}, {"password", pw}}; }, [this](const QVariantMap &r) { check(!r.contains("error"), "signed"); });
+        step(300, [this] { m_mgr.closeWallet(); });
+        step(3001, [this, file, pw] { m_mgr.openWallet(file("watch"), pw, 1); });
+        step(9000, [] {});
+        tool(9000, "submitSigned", [file, pw] { return QVariantMap{{"file", file("signed")}, {"password", pw}}; }, [this](const QVariantMap &r) { check(!r.contains("error"), "submitted"); });
+        step(300, [this] { m_mgr.closeWallet(); });
+        step(3001, [this, dir, pw, st] { m_mgr.restoreFromSeed(dir, QStringLiteral("again"), pw, st->value("eseed").toString(), 1, 0, QStringLiteral("extra")); });
+        // A restored wallet only learns of the payment from the block it is in: wait for that block, not for some seconds.
+        waitFor(1000, 240, [this, w] { return w() && w()->synchronized() && payments325(true) > 0; });
+        step(500, [this, w, st] {
+            check(payments325(true) == 1, "the payment signed offline is on the chain");
+            check(w()->subaddresses().value(0).toMap().value("address").toString() == w()->primaryAddress() && st->value("to").toString().size() > 90, "the encrypted seed and its passphrase restore the wallet");
+        });
+        step(500, [this] {
+            qInfo("tour: %s (%d failure%s)", m_failures ? "FAILED" : "OK", m_failures, m_failures == 1 ? "" : "s");
+            QCoreApplication::exit(m_failures ? 1 : 0);
+        });
+        next();
+    }
+
+    // BELDEX_GUI_TOUR=restored: does a wallet restored from its seed find every payment? (private chain, see startCli)
+    // _ROUNDS restores of a chain at rest, each compared with the wallet that made the payments (_FULL, a copy of it);
+    // then _RACES times: pay, restore while the payment waits, and time how long after its block it shows.
+    void startRestored()
+    {
+        const QString dir = tourWalletDir(), pw = QStringLiteral("violet-orbit-lantern-42"), seed = qEnvironmentVariable("BELDEX_GUI_TOUR_SEED_A");
+        setAppSetting("testnetNodeMode", QStringLiteral("remote"));
+        setAppSetting("testnetNode", qEnvironmentVariable("BELDEX_GUI_TOUR_NODE"));
+        setAppSetting("nodeTrusted", true);
+        const double past = qEnvironmentVariable("BELDEX_GUI_TOUR_PAST").toDouble();
+        auto w = [this] { return m_mgr.wallet(); };
+        auto synced = [w, past] { return w() && w()->synchronized() && w()->blockHeight() > past && w()->blockHeight() >= w()->daemonHeight(); };
+        auto full = std::make_shared<QString>(), before = std::make_shared<QString>();
+        auto summary = [this, w] {
+            QStringList out;
+            for (const auto &t : w()->history()->all())
+                if (!t.incoming)
+                    out << QStringLiteral("%1:%2+%3@%4").arg(t.hash.left(8)).arg(t.amount).arg(t.fee).arg(t.blockHeight);
+            out.sort();
+            return QStringLiteral("%1 | %2 records | %3").arg(w()->balance()).arg(w()->history()->all().size()).arg(out.join(' '));
+        };
+        auto open = [this, pw](const QString &path) { step(500, [this, path, pw] { m_mgr.openWallet(path, pw, 1); }); };
+        auto close = [this] { step(300, [this] { m_mgr.closeWallet(); }); step(1500, [] {}); };
+        open(qEnvironmentVariable("BELDEX_GUI_TOUR_FULL"));
+        waitFor(300, 60, synced);
+        step(3000, [this, w, summary, full] {
+            *full = summary();
+            qInfo("tour:   original h=%.0f %s", w()->blockHeight(), qPrintable(*full));
+            check(payments325(true) == 1, "the original wallet has the payment");
+        });
+        close();
+        for (int i = 0; i < qEnvironmentVariableIntValue("BELDEX_GUI_TOUR_ROUNDS"); ++i) {
+            step(300, [this, dir, pw, seed, i] { m_mgr.restoreFromSeed(dir, QStringLiteral("r%1").arg(i), pw, seed, 1, 0, {}); });
+            waitFor(100, 60, synced);
+            step(0, [this, i] { qInfo("tour:   round %d: payment shown the moment it says synced: %s", i, payments325(true) ? "yes" : "NO"); });
+            step(1500, [this, w, summary, i] {
+                const QString s = summary();
+                qInfo("tour:   round %d h=%.0f %s", i, w()->blockHeight(), qPrintable(s));
+                check(payments325(true) == 1, "restored: has the payment");
+                (*m_seen) << s;
+            });
+            close();
+        }
+        step(100, [this, full] {
+            bool same = !m_seen->isEmpty();
+            for (const auto &s : *m_seen)
+                same = same && s.section('|', 0, 0) == full->section('|', 0, 0) && s == m_seen->first();
+            check(same, "every restore has the original's balance, and all are alike");
+        });
+        auto clock = std::make_shared<QElapsedTimer>();
+        for (int i = 0; i < qEnvironmentVariableIntValue("BELDEX_GUI_TOUR_RACES"); ++i) {
+            open(qEnvironmentVariable("BELDEX_GUI_TOUR_FULL"));
+            waitFor(300, 60, synced);
+            step(2000, [this, w] {
+                m_tx = nullptr;
+                connect(w(), &Wallet::transactionCreated, this, [this](PendingTransaction *tx) { m_tx = tx; }, Qt::SingleShotConnection);
+                w()->createTransaction({QVariantMap{{"address", qEnvironmentVariable("BELDEX_GUI_TOUR_OTHER")}, {"amount", "3.25"}}}, false);
+            });
+            waitFor(300, 30, [this] { return m_tx != nullptr; });
+            step(300, [this, w] {
+                connect(w(), &Wallet::transactionCommitted, this, [this](bool ok, const QString &, const QStringList &) { check(ok, "race: payment sent"); }, Qt::SingleShotConnection);
+                Security::instance()->approveWithPassword(QStringLiteral("violet-orbit-lantern-42"));
+            });
+            step(2500, [this, w] { if (m_tx) w()->commitTransaction(m_tx); });
+            step(4000, [] {});
+            close();
+            step(300, [this, dir, pw, seed, i] { m_mgr.restoreFromSeed(dir, QStringLiteral("race%1").arg(i), pw, seed, 1, 0, {}); });
+            waitFor(200, 60, synced);
+            step(8000, [this, w, i, before, clock] {
+                qInfo("tour:   race %d h=%.0f, block not mined: synced, %d confirmed and %d waiting payments, balance %s", i, w()->blockHeight(),
+                      payments325(true), payments325(false) - payments325(true), qPrintable(w()->balance()));
+                qInfo("tour: MINE");   // the script around this test mines from here
+                clock->start();
+            });
+            waitFor(200, 120, [this, i] { return payments325(true) == i + 2; });
+            step(0, [this, w, i, clock] {
+                qInfo("tour:   race %d h=%.0f: shown %lld ms after mining began, balance %s", i, w()->blockHeight(), static_cast<long long>(clock->elapsed()), qPrintable(w()->balance()));
+                check(payments325(true) == i + 2, "race: the payment shows once its block is there");
+                qInfo("tour: STOP");
+            });
+            close();
+        }
+        step(500, [this] {
+            qInfo("tour: %s (%d failure%s)", m_failures ? "FAILED" : "OK", m_failures, m_failures == 1 ? "" : "s");
+            QCoreApplication::exit(m_failures ? 1 : 0);
+        });
+        next();
+    }
+
+    // BELDEX_GUI_TOUR=locks: time-locked payments, burning and the wallet's description, on a private chain (see startCli).
+    void startLocks()
+    {
+        const QString dir = tourWalletDir(), pw = QStringLiteral("violet-orbit-lantern-42"), seed = qEnvironmentVariable("BELDEX_GUI_TOUR_SEED_A");
+        setAppSetting("testnetNodeMode", QStringLiteral("remote"));
+        setAppSetting("testnetNode", qEnvironmentVariable("BELDEX_GUI_TOUR_NODE"));
+        setAppSetting("nodeTrusted", true);
+        const QString other = qEnvironmentVariable("BELDEX_GUI_TOUR_OTHER");
+        auto w = [this] { return m_mgr.wallet(); };
+        auto synced = [w] { return w() && w()->synchronized() && w()->blockHeight() >= w()->daemonHeight(); };
+        auto st = std::make_shared<QVariantMap>();
+        auto num = [](QString v) { return v.remove(QLatin1Char(',')).toDouble(); };
+        auto prepare = [this, w](std::function<void()> start) {
+            step(300, [this, w, start] {
+                m_tx = nullptr;
+                m_lastError.clear();
+                disconnect(m_payConn);
+                disconnect(m_errConn);
+                m_payConn = connect(w(), &Wallet::transactionCreated, this, [this](PendingTransaction *tx) { m_tx = tx; }, Qt::SingleShotConnection);
+                m_errConn = connect(w(), &Wallet::error, this, [this](const QString &e) { m_lastError = e; qInfo("tour:   wallet: %s", qPrintable(e.left(200))); });
+                start();
+            });
+            waitFor(200, 60, [this] { return m_tx != nullptr || !m_lastError.isEmpty(); });
+        };
+        auto commit = [this, w, st](const char *key) {
+            step(1200, [this, w, st, key] {   // the confirm dialog is open and shows what is asked
+                connect(w(), &Wallet::transactionCommitted, this, [this, st, key](bool ok, const QString &m, const QStringList &ids) {
+                    check(ok, qPrintable(QStringLiteral("sent (%1): ").arg(QLatin1String(key)) + m.left(90)));
+                    (*st)[QLatin1String(key)] = ids.value(0);
+                }, Qt::SingleShotConnection);
+                shot(QLatin1String("k-") + QLatin1String(key));
+                Security::instance()->approveWithPassword(QStringLiteral("violet-orbit-lantern-42"));
+            });
+            waitFor(300, 30, [st, key] { return st->contains(QLatin1String(key)); });
+            step(1500, [] {});
+        };
+        auto drop = [this] { step(300, [this] { closeNamed("confirmDialog"); }); };
+        auto refused = [this, w, prepare](std::function<void()> start, const char *what) {
+            prepare(start);
+            step(100, [this, what] { check(!m_tx && !m_lastError.isEmpty(), what); if (m_tx) closeNamed("confirmDialog"); });
+        };
+        auto record = [this, w](const QString &id) -> bdx::TxRecord {
+            for (const auto &t : w()->history()->all())
+                if (t.hash == id && !t.incoming)
+                    return t;
+            return {};
+        };
+        step(1500, [this, dir, pw, seed] { m_mgr.restoreFromSeed(dir, QStringLiteral("l"), pw, seed, 1, 0, {}); });
+        waitFor(300, 60, synced);
+        step(1500, [this, w] {
+            check(w() && w()->description().isEmpty(), "a new wallet has no description");
+            w()->setDescription(QStringLiteral("  Ersparnisse – savings №1 "));
+        });
+        step(2500, [this] { m_mgr.closeWallet(); });
+        step(2500, [this, dir, pw] { m_mgr.openWallet(m_mgr.walletPath(dir, QStringLiteral("l")), pw, 1); });
+        waitFor(300, 60, synced);
+        step(2000, [this, w, st] {
+            check(w()->description() == QStringLiteral("Ersparnisse – savings №1"), "the description is kept in the wallet file");
+            (*st)["unlocked"] = w()->unlockedBalance();
+            (*st)["balance"] = w()->balance();
+            (*st)["h0"] = w()->daemonHeight();
+            qInfo("tour:   balance %s unlocked %s", qPrintable(w()->balance()), qPrintable(w()->unlockedBalance()));
+        });
+        // --- coins that can be spent, on two addresses
+        auto mine = [this, w, st, synced](int blocks) {
+            step(100, [w, st, blocks] { (*st)["until"] = w()->daemonHeight() + blocks; qInfo("tour: MINE"); });
+            waitFor(200, 240, [w, st, synced] { return synced() && w()->daemonHeight() >= st->value("until").toDouble(); });
+            step(100, [] { qInfo("tour: STOP"); });
+            step(12000, [] {});   // the last blocks, and the balance they change
+            waitFor(300, 60, synced);
+            step(2500, [] {});
+        };
+        step(300, [w] { w()->addSubaddress(QStringLiteral("second")); });
+        waitFor(300, 20, [w] { return w()->subaddresses().size() > 1; });
+        prepare([w] { w()->createTransaction({QVariantMap{{"address", w()->subaddresses().value(1).toMap().value("address")}, {"amount", "7"}}}, false); });
+        commit("second");
+        mine(75);
+        step(100, [w, st] { (*st)["unlocked"] = w()->unlockedBalance(); qInfo("tour:   unlocked %s", qPrintable(w()->unlockedBalance())); });
+        // --- everything at once
+        prepare([w] { w()->sweep(QStringLiteral("bdx"), {}, false); });
+        step(100, [this, w, num] {
+            const double sum = m_tx ? num(m_tx->total()) : 0;
+            qInfo("tour:   send all: %s", m_tx ? qPrintable(m_tx->total()) : "none");
+            check(qAbs(sum - num(w()->unlockedBalance())) < 0.001, "send all takes the whole unlocked balance");
+        });
+        drop();
+        prepare([w] { w()->createLocked({QVariantMap{{"address", ""}, {"amount", ""}}}, 500, true); });
+        step(100, [this, st, num, w] {
+            qInfo("tour:   lock all: %s until %.0f", m_tx ? qPrintable(m_tx->total()) : "none", m_tx ? m_tx->unlockHeight() : 0);
+            check(m_tx && qAbs(num(m_tx->total()) - num(w()->unlockedBalance())) < 0.001, "locking everything takes the whole unlocked balance");
+            check(m_tx && m_tx->destinations() == QStringList{w()->address()}, "to this account when no address is given");
+        });
+        drop();
+        // --- refusals
+        const QVariantList pay325{QVariantMap{{"address", other}, {"amount", "3.25"}}};
+        refused([w, pay325] { w()->createLocked(pay325, 0, false); }, "a lock of 0 blocks is refused");
+        refused([w, pay325] { w()->createLocked(pay325, 1000001, false); }, "a lock beyond the limit is refused");
+        refused([w, other] { w()->createLocked({QVariantMap{{"address", other}, {"amount", "9000000000"}}}, 50, false); }, "more than there is can't be locked");
+        refused([w] { w()->burnCoins(QStringLiteral("9000000000"), {}); }, "more than there is can't be burned");
+        refused([w] { w()->burnCoins(QStringLiteral("0"), {}); }, "burning nothing is refused");
+        refused([w] { w()->burnCoins({}, QString(64, QLatin1Char('a'))); }, "burning an unknown transaction is refused");
+        // --- a locked payment to somebody else, one to ourselves, and a burn
+        prepare([w, pay325] { w()->createLocked(pay325, 80, false); });
+        step(100, [this, w, st] {
+            check(m_tx && qAbs(m_tx->unlockHeight() - w()->daemonHeight() - 80) <= 1 && m_tx->amount() == QLatin1String("3.25") && !m_tx->flash(), "a payment locked for 80 blocks is prepared");
+            (*st)["unlock"] = m_tx ? m_tx->unlockHeight() : 0;
+        });
+        commit("lock");
+        prepare([w] { w()->createLocked({QVariantMap{{"address", w()->address()}, {"amount", "2"}}}, 400, false); });
+        commit("own");
+        prepare([w] { w()->burnCoins(QStringLiteral("5"), {}); });
+        step(100, [this, st] {
+            qInfo("tour:   burn %s fee %s total %s", m_tx ? qPrintable(m_tx->amount()) : "-", m_tx ? qPrintable(m_tx->fee()) : "-", m_tx ? qPrintable(m_tx->total()) : "-");
+            check(m_tx && m_tx->amount() == QLatin1String("5.00") && m_tx->fee().startsWith(QLatin1String("0.0")) && m_tx->kind() == QLatin1String("burn"), "burning 5 BDX shows 5 BDX and a small fee");
+        });
+        commit("burn");
+        tool(9000, "coins", [] { return QVariantMap{}; }, [st](const QVariantMap &r) {
+            for (const auto &v : r.value("coins").toList()) {
+                const auto c = v.toMap();
+                if (c.value("amount").toString() == QLatin1String("6.25") && c.value("unlocked").toBool())
+                    (*st)["coinTx"] = c.value("txid");
+            }
+        });
+        prepare([w, st] { w()->burnCoins({}, st->value("coinTx").toString()); });
+        step(100, [this, num] { check(m_tx && qAbs(num(m_tx->total()) - 6.25) < 1e-9 && num(m_tx->amount()) > 6.1, "burning a transaction's coin takes all 6.25 BDX, fee included"); });
+        commit("burnTx");
+        mine(16);
+        auto look = [this, w, st, record](const QString &who) {
+            step(2500, [this, w, st, record, who] {
+                const auto b = record(st->value("burn").toString()), c = record(st->value("burnTx").toString()), l = record(st->value("lock").toString()), o = record(st->value("own").toString());
+                qInfo("tour:   %s: h=%.0f balance %s; burn %llu+%llu, coin %llu+%llu, lock %llu until %llu, own %llu until %llu", qPrintable(who), w()->blockHeight(), qPrintable(w()->balance()),
+                      (unsigned long long)b.amount, (unsigned long long)b.fee, (unsigned long long)c.amount, (unsigned long long)c.fee, (unsigned long long)l.amount, (unsigned long long)l.unlockTime,
+                      (unsigned long long)o.amount, (unsigned long long)o.unlockTime);
+                check(b.kind == bdx::TxRecord::Kind::Burn && b.amount == 5000000000ULL && b.fee < 100000000ULL && b.blockHeight > 0, "history: 5 BDX burned");
+                check(b.destinations.isEmpty() && c.destinations.isEmpty(), "history: a burn names no recipient");
+                check(c.kind == bdx::TxRecord::Kind::Burn && c.amount + c.fee == 6250000000ULL, "history: the coin burned");
+                check(l.amount == 3250000000ULL && double(l.unlockTime) == st->value("unlock").toDouble(), "history: the payment and its lock");
+            });
+        };
+        look(QStringLiteral("sender"));
+        tool(9000, "coins", [] { return QVariantMap{}; }, [this, st](const QVariantMap &r) {
+            bool change = false, own = false;
+            for (const auto &v : r.value("coins").toList()) {
+                const auto c = v.toMap();
+                if (c.value("txid") == st->value("lock") && c.value("unlocked").toBool())
+                    change = true;
+                if (c.value("txid") == st->value("own"))
+                    qInfo("tour:   own lock: %s %s", qPrintable(c.value("amount").toString()), c.value("unlocked").toBool() ? "ready" : "locked");
+                if (c.value("txid") == st->value("own") && c.value("amount").toString() == QLatin1String("2.00"))
+                    own = !c.value("unlocked").toBool();
+            }
+            check(change, "the change of a locked payment can be spent again after 10 blocks");
+            check(own, "coins locked to ourselves stay locked");
+            shot("k-coins");
+        });
+        step(200, [this, w, st] { (*st)["end"] = w()->balance(); m_mgr.closeWallet(); });
+        step(2500, [this, dir, pw, seed] { m_mgr.restoreFromSeed(dir, QStringLiteral("l2"), pw, seed, 1, 0, {}); });
+        waitFor(300, 60, synced);
+        look(QStringLiteral("restored"));
+        step(100, [this, w, st] { check(w()->balance() == st->value("end").toString(), "restored: the same balance"); });
+        step(500, [this] {
+            qInfo("tour: %s (%d failure%s)", m_failures ? "FAILED" : "OK", m_failures, m_failures == 1 ? "" : "s");
+            QCoreApplication::exit(m_failures ? 1 : 0);
+        });
+        next();
+    }
+
+    // BELDEX_GUI_TOUR=files: signing whole files and checking them, without a node. _CLI: a folder with a file, an address
+    // and signatures made by the command line wallet for this same seed (scripts outside this app make them).
+    void startFiles()
+    {
+        const QString dir = tourWalletDir(), pw = QStringLiteral("violet-orbit-lantern-42"), work = m_out + QStringLiteral("/files/");
+        QDir().mkpath(work);
+        auto write = [work](const QString &name, const QByteArray &data) {
+            QFile f(work + name);
+            f.open(QIODevice::WriteOnly);
+            f.write(data);
+            return QUrl::fromLocalFile(work + name).toString();
+        };
+        QByteArray bytes;
+        for (int i = 0; i < 300000; ++i)
+            bytes.append(char(i * 7 + i / 251));   // every byte value, zeros and line ends included
+        QByteArray changed = bytes;
+        changed[150000] = char(changed[150000] ^ 1);
+        const QString file = write(QStringLiteral("Übersicht #1 100% ünï code.bin "), bytes), bad = write(QStringLiteral("changed.bin"), changed), cut = write(QStringLiteral("cut.bin"), bytes.left(299999)),
+                      copy = write(QStringLiteral("copy.bin"), bytes), empty = write(QStringLiteral("empty"), {});
+        {
+            QFile big(work + QStringLiteral("big"));   // sparse: takes no space
+            big.open(QIODevice::WriteOnly);
+            big.resize(1025LL * 1024 * 1024);
+        }
+        auto w = [this] { return m_mgr.wallet(); };
+        auto st = std::make_shared<QVariantMap>();
+        const int net = 1;
+        step(1500, [this, dir, pw, net] { m_mgr.restoreFromSeed(dir, QStringLiteral("f"), pw, qEnvironmentVariable("BELDEX_GUI_TOUR_SEED_A"), net, 0, {}); });
+        waitFor(300, 30, [w] { return w() != nullptr; });
+        step(2000, [w] { w()->addSubaddress(QStringLiteral("signing")); });
+        waitFor(300, 20, [w] { return w()->subaddresses().size() > 1; });
+        auto sign = [this, pw](std::function<QVariantMap()> args, std::function<void(const QVariantMap &)> then) {
+            tool(4000, "signFile", [args, pw] { auto a = args(); if (!a.contains("password")) a["password"] = pw; return a; }, then);
+        };
+        auto verify = [this](std::function<QVariantMap()> args, bool want, const char *what) {
+            tool(1000, "verifyFile", args, [this, want, what](const QVariantMap &r) { check(r.contains("good") && r.value("good").toBool() == want, what); });
+        };
+        sign([file] { return QVariantMap{{"file", file}, {"account", 0}, {"index", 0}}; }, [this, w, st](const QVariantMap &r) {
+            (*st)["sig"] = r.value("signature"); (*st)["main"] = r.value("address");
+            check(r.value("signature").toString().startsWith(QLatin1String("SigV1")) && r.value("address").toString() == w()->primaryAddress() && r.value("size").toDouble() == 300000, "a file is signed by the main address");
+        });
+        sign([file] { return QVariantMap{{"file", file}, {"account", 0}, {"index", 1}}; }, [this, w, st](const QVariantMap &r) {
+            (*st)["sig1"] = r.value("signature"); (*st)["sub"] = r.value("address");
+            check(r.value("address").toString() == w()->subaddresses().value(1).toMap().value("address").toString() && r.contains("signature"), "and by a subaddress");
+        });
+        sign([empty] { return QVariantMap{{"file", empty}, {"account", 0}, {"index", 0}}; }, [this, st](const QVariantMap &r) { (*st)["sigE"] = r.value("signature"); check(r.contains("signature"), "an empty file is signed too, like the command line wallet does"); });
+        auto args = [st](const QString &f, const char *a, const char *s) { return [st, f, a, s] { return QVariantMap{{"file", f}, {"address", st->value(QLatin1String(a))}, {"signature", st->value(QLatin1String(s))}}; }; };
+        verify(args(file, "main", "sig"), true, "check: the signed file is valid");
+        verify(args(copy, "main", "sig"), true, "check: so is a copy under another name");
+        verify(args(file, "sub", "sig1"), true, "check: the subaddress's signature is valid");
+        verify(args(empty, "main", "sigE"), true, "check: the empty file is valid");
+        verify(args(bad, "main", "sig"), false, "check: one changed bit makes it invalid");
+        verify(args(cut, "main", "sig"), false, "check: a missing last byte makes it invalid");
+        verify(args(file, "sub", "sig"), false, "check: another address makes it invalid");
+        verify(args(file, "main", "sig1"), false, "check: another signature makes it invalid");
+        verify([st, file] { return QVariantMap{{"file", file}, {"address", st->value("main")}, {"signature", QStringLiteral(" ") + st->value("sig").toString() + QStringLiteral("\n")}}; }, true, "check: spaces around a pasted signature don't matter");
+        for (const QString &junk : {QString(), QStringLiteral("SigV1"), QStringLiteral("SigV1zzzz"), QStringLiteral("hello"), QString(QStringLiteral("SigV1") + QString(88, QLatin1Char('1')))})
+            verify([st, file, junk] { return QVariantMap{{"file", file}, {"address", st->value("main")}, {"signature", junk}}; }, false, "check: a made-up signature is invalid");
+        verify([st, file] { return QVariantMap{{"file", file}, {"address", "nonsense"}, {"signature", st->value("sig")}}; }, false, "check: a made-up address is invalid");
+        auto error = [this](const char *what) { return [this, what](const QVariantMap &r) { qInfo("tour:   %s", qPrintable(r.value("error").toString())); check(r.contains("error") && !r.contains("signature"), what); }; };
+        sign([file] { return QVariantMap{{"file", file}, {"account", 0}, {"index", 0}, {"password", "wrong"}}; }, error("a wrong password signs nothing"));
+        sign([file] { return QVariantMap{{"file", file}, {"account", 0}, {"index", 999}}; }, error("an address that doesn't exist signs nothing"));
+        sign([work] { return QVariantMap{{"file", QUrl::fromLocalFile(work + "missing").toString()}, {"account", 0}, {"index", 0}}; }, error("a missing file is reported"));
+        sign([work] { return QVariantMap{{"file", QUrl::fromLocalFile(work).toString()}, {"account", 0}, {"index", 0}}; }, error("a folder is refused"));
+        sign([work] { return QVariantMap{{"file", QUrl::fromLocalFile(work + "big").toString()}, {"account", 0}, {"index", 0}}; }, error("a file over 1 GB is refused"));
+        // --- against the command line wallet
+        const QString cli = qEnvironmentVariable("BELDEX_GUI_TOUR_CLI");
+        if (!cli.isEmpty()) {
+            auto read = [cli](const char *n) { QFile f(cli + QLatin1Char('/') + QLatin1String(n)); f.open(QIODevice::ReadOnly); return QString::fromUtf8(f.readAll()).trimmed(); };
+            const QString cf = QUrl::fromLocalFile(cli + QStringLiteral("/data.bin")).toString();
+            verify([cf, read] { return QVariantMap{{"file", cf}, {"address", read("addr")}, {"signature", read("sig")}}; }, true, "command line wallet's signature is valid here");
+            verify([cf, read] { return QVariantMap{{"file", cf}, {"address", read("addr1")}, {"signature", read("sig1")}}; }, true, "and the one by its subaddress");
+            verify([cf, read] { return QVariantMap{{"file", cf}, {"address", read("addr1")}, {"signature", read("sig")}}; }, false, "but not with the other address");
+            sign([cf] { return QVariantMap{{"file", cf}, {"account", 0}, {"index", 0}}; }, [cli](const QVariantMap &r) { QFile f(cli + "/gui.sig"); f.open(QIODevice::WriteOnly); f.write(r.value("signature").toString().toUtf8()); });
+            sign([cf] { return QVariantMap{{"file", cf}, {"account", 0}, {"index", 1}}; }, [cli](const QVariantMap &r) { QFile f(cli + "/gui.sig1"); f.open(QIODevice::WriteOnly); f.write(r.value("signature").toString().toUtf8()); });
+        }
+        // --- the page itself
+        step(300, [this] { setProp("page", "tools"); });
+        step(900, [this] { if (auto *p = pageWith("section")) p->setProperty("section", QStringLiteral("files")); });
+        auto verdict = [this] { auto *v = named("checkFileVerdict"); return v && v->property("visible").toBool() ? v->property("text").toString() : QString(); };
+        auto fill = [this, st, verdict, w](const QString &f) {
+            step(600, [this, st, f] {
+                if (auto *p = pageWith("section")) { p->setProperty("signPath", f); p->setProperty("checkPath", f); }
+                if (auto *a = named("checkFileAddress")) a->setProperty("text", st->value("main"));
+                if (auto *s = named("checkFileSignature")) s->setProperty("text", st->value("sig"));
+            });
+            step(500, [this] { if (auto *b = named("checkFileGo")) { check(b->property("enabled").toBool(), "page: Check can be pressed"); QMetaObject::invokeMethod(b, "clicked"); } });
+            auto took = std::make_shared<QElapsedTimer>();
+            step(0, [took] { took->start(); });
+            waitFor(50, 30, [verdict] { return !verdict().isEmpty(); });
+            step(0, [took, w] { qInfo("tour:   page: answered after %lld ms, node: %s", static_cast<long long>(took->elapsed()), w()->connectionStatus() ? "connected" : "none"); });
+        };
+        fill(file);
+        step(100, [this, verdict] { check(verdict().startsWith(QStringLiteral("✓")), "page: says valid"); shot("f-valid"); });
+        waitFor(100, 30, [w] { return !w()->busy(); });
+        step(200, [this, file] { if (auto *p = pageWith("section")) { const QVariant f = file; QMetaObject::invokeMethod(p, "chooseCheck", Q_ARG(QVariant, f)); } });
+        step(300, [this, verdict] { check(verdict().isEmpty(), "page: choosing the same file again clears the verdict"); });
+        fill(file);
+        step(100, [this, verdict, bad, st] {
+            check(verdict().startsWith(QStringLiteral("✓")), "page: valid again once checked");
+            // The answer about another file than the one on the page.
+            emit m_mgr.wallet()->toolDone(QStringLiteral("verifyFile"), QVariantMap{{"good", true}, {"ok", true}, {"file", "file:///elsewhere"}});
+        });
+        step(100, [this, bad] {
+            if (auto *p = pageWith("section")) { p->setProperty("checkPath", bad); }
+            emit m_mgr.wallet()->toolDone(QStringLiteral("verifyFile"), QVariantMap{{"good", true}, {"ok", true}, {"file", "file:///elsewhere"}});
+        });
+        step(300, [this, verdict] { check(verdict().isEmpty(), "page: another file clears it too, and a late answer about the first is not shown"); });
+        fill(bad);
+        step(100, [this, verdict] { check(verdict().startsWith(QStringLiteral("✗")), "page: says NOT valid for a changed file"); });
+        step(300, [this, file, pw] {
+            if (auto *p = pageWith("section")) { p->setProperty("signPath", file);
+                const QVariant op = QStringLiteral("signFile"), args = QVariantMap{{"file", file}, {"account", 0}, {"index", 0}, {"password", pw}};
+                QMetaObject::invokeMethod(p, "run", Q_ARG(QVariant, op), Q_ARG(QVariant, args)); }
+        });
+        step(1500, [this] { shot("f-signed"); });
+        step(1500, [this] {
+            qInfo("tour: %s (%d failure%s)", m_failures ? "FAILED" : "OK", m_failures, m_failures == 1 ? "" : "s");
+            QCoreApplication::exit(m_failures ? 1 : 0);
+        });
+        next();
+    }
+
+    // BELDEX_GUI_TOUR=queue: during a long first scan, does what the user asks for get done soon, every time? A background
+    // read that began just as the scan did used to hold everything behind it until the scan had ended.
+    void startQueue()
+    {
+        const QString dir = tourWalletDir(), file = m_out + QStringLiteral("/queue.bin");
+        QFile f(file);
+        f.open(QIODevice::WriteOnly);
+        f.write("queue");
+        f.close();
+        step(1500, [this, dir] { m_mgr.restoreFromSeed(dir, QStringLiteral("q"), QStringLiteral("violet-orbit-lantern-42"), qEnvironmentVariable("BELDEX_GUI_TOUR_SEED_A"), 1, 0, {}); });
+        waitFor(300, 30, [this] { return m_mgr.wallet() && m_mgr.wallet()->blockHeight() > 2000; });
+        auto clock = std::make_shared<QElapsedTimer>();
+        auto worst = std::make_shared<qint64>(0);
+        auto slow = std::make_shared<int>(0), scanning = std::make_shared<int>(0);
+        const int rounds = 60;
+        for (int i = 0; i < rounds; ++i) {
+            step(100 + (i * 37) % 500, [this, clock, file, scanning] {
+                m_toolGot = std::make_shared<bool>(false);
+                *scanning += !m_mgr.wallet()->synchronized();
+                connect(m_mgr.wallet(), &Wallet::toolDone, this, [got = m_toolGot](const QString &, const QVariantMap &) { *got = true; }, Qt::SingleShotConnection);
+                clock->start();
+                m_mgr.wallet()->runTool(QStringLiteral("verifyFile"), {{"file", file}, {"address", m_mgr.wallet()->primaryAddress()}, {"signature", "SigV1x"}});
+            });
+            waitFor(20, 25, [this] { return *m_toolGot; });
+            step(0, [clock, worst, slow] { const qint64 ms = clock->elapsed(); *worst = qMax(*worst, ms); *slow += ms > 5000; });
+        }
+        step(100, [this, worst, slow, scanning, rounds] {
+            qInfo("tour:   %d of %d while scanning, height %.0f; slowest answer %lld ms, %d over 5 s", *scanning, rounds, m_mgr.wallet()->blockHeight(), static_cast<long long>(*worst), *slow);
+            check(*slow == 0 && *scanning > rounds / 2, "nothing the user asks for waits for the scan to end");
+            qInfo("tour: %s (%d failure%s)", m_failures ? "FAILED" : "OK", m_failures, m_failures == 1 ? "" : "s");
+            QCoreApplication::exit(m_failures ? 1 : 0);
+        });
+        next();
+    }
+
+    // BELDEX_GUI_TOUR=languages (demo build): switching the language while the app runs, and that the choice is kept.
+    void startLanguages()
+    {
+        const QString walletDir = tourWalletDir();
+        auto *l = Language::instance();
+        const QString seed = QStringLiteral("orbit cedar lantern meadow quartz falcon ember tundra violet anchor pixel harbor nectar "
+                                            "summit willow cobalt radar saffron timber zephyr bamboo glacier onyx velvet orbit");
+        auto texts = [this] {   // what is on screen now
+            QStringList out;
+            std::function<void(QQuickItem *)> walk = [&](QQuickItem *it) {
+                if (!it->isVisible())
+                    return;
+                if (it->inherits("QQuickText"))
+                    out << it->property("text").toString();
+                for (QQuickItem *c : it->childItems())
+                    walk(c);
+            };
+            if (auto *win = qobject_cast<QQuickWindow *>(m_engine.rootObjects().value(0)))
+                walk(win->contentItem());
+            return out;
+        };
+        auto first = std::make_shared<QStringList>();
+        step(800, [this, l] { l->setSetting(QStringLiteral("en")); });
+        step(500, [this, walletDir, seed] { m_mgr.restoreFromSeed(walletDir, QStringLiteral("demo"), QStringLiteral("demo-pass-123"), seed, 1, 0, {}); });
+        waitFor(500, 60, [this] { return m_mgr.wallet() && m_mgr.wallet()->synchronized() && m_mgr.wallet()->balanceKnown(); });
+        step(3000, [this] { setProp("page", "settings"); });
+        step(900, [this, first, texts] { *first = texts(); check(first->contains(QStringLiteral("Settings")) && first->contains(QStringLiteral("Appearance")), "English at first"); });
+        for (const QVariant &v : Language::available()) {
+            const QString code = v.toMap().value("value").toString();
+            if (code == QLatin1String("en"))
+                continue;
+            step(100, [l, code] { l->setSetting(code); });
+            step(900, [this, texts, first, code, l] {
+                const QStringList now = texts();
+                int same = 0;
+                for (const QString &s : now)
+                    same += s.contains(QLatin1Char(' ')) && first->contains(s);
+                check(l->current() == code && !now.contains(QStringLiteral("Appearance")) && now.size() == first->size(), qPrintable(code + QStringLiteral(": the page changes at once")));
+                qInfo("tour:   %s: %d of %d longer texts unchanged", qPrintable(code), same, int(now.size()));
+                check(QSettings().value(QStringLiteral("beldex-gui/language")).toString() == code, qPrintable(code + QStringLiteral(": the choice is kept")));
+                shot(QStringLiteral("lang-") + code);
+            });
+        }
+        step(100, [l] { l->setSetting(QStringLiteral("nonsense")); });
+        step(100, [this, l] { check(l->setting() == QLatin1String("system"), "an unknown language means the computer's"); l->setSetting(QStringLiteral("en")); });
+        step(900, [this, texts, first] {
+            static const QRegularExpression digits(QStringLiteral("[0-9]"));   // blocks go on arriving
+            QStringList a = *first, b = texts();
+            for (QStringList *l : {&a, &b})
+                for (QString &s : *l)
+                    s.replace(digits, QStringLiteral("0"));
+            for (int i = 0; i < qMin(a.size(), b.size()); ++i)
+                if (a[i] != b[i])
+                    qInfo("tour:   %s <> %s", qPrintable(a[i]), qPrintable(b[i]));
+            check(a == b, "back in English, everything is as before");
+        });
+        step(300, [this] {
             qInfo("tour: %s (%d failure%s)", m_failures ? "FAILED" : "OK", m_failures, m_failures == 1 ? "" : "s");
             QCoreApplication::exit(m_failures ? 1 : 0);
         });
@@ -2228,6 +2949,26 @@ public:
             startLocalNode(0);
             return;
         }
+        if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("cli")) {
+            startCli();
+            return;
+        }
+        if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("queue")) {
+            startQueue();
+            return;
+        }
+        if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("files")) {
+            startFiles();
+            return;
+        }
+        if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("locks")) {
+            startLocks();
+            return;
+        }
+        if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("restored")) {
+            startRestored();
+            return;
+        }
         if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("finger")) {
             startFinger();
             return;
@@ -2329,9 +3070,29 @@ private:
         if (!ok)
             ++m_failures;
     }
+    std::shared_ptr<bool> m_toolGot;
+    QMetaObject::Connection m_payConn, m_errConn;
     std::shared_ptr<double> m_rescanLow;
     std::shared_ptr<bool> m_rescanEarly;
     void step(int delayMs, std::function<void()> fn) { m_steps.push_back({delayMs, std::move(fn)}); }
+    // Look every `delayMs` until `ready`, for at most `seconds`; then go on either way (the next step checks).
+    void waitFor(int delayMs, int seconds, std::function<bool()> ready)
+    {
+        auto left = std::make_shared<int>(seconds * 1000 / delayMs);
+        step(delayMs, [this, ready, left] {
+            if (!ready() && --*left > 0)
+                --m_i;   // this step again
+        });
+    }
+    // Payments of 3.25 BDX to somebody else (the test sends that amount), confirmed ones only if asked.
+    int payments325(bool confirmed) const
+    {
+        int n = 0;
+        if (m_mgr.wallet())
+            for (const auto &t : m_mgr.wallet()->history()->all())
+                n += !t.incoming && t.fee > 0 && (t.amount == 3250000000ULL || t.amount == 4250000000ULL) && (!confirmed || (!t.pending && t.blockHeight > 0));
+        return n;
+    }
     void next()
     {
         if (m_i >= m_steps.size())
@@ -2370,8 +3131,52 @@ private:
         if (auto *wiz = m_engine.rootObjects().first()->findChild<QObject *>(QStringLiteral("wizard")))
             wiz->setProperty("step", QString::fromLatin1(step));
     }
+    // BELDEX_GUI_TOUR_TEXTS=1: with every screenshot, what each visible text says and where, one JSON line each, in
+    // <shots>/texts.jsonl. scripts/check-layout.py finds the ones that are cut off, overlap or are still English.
+    void dumpTexts(const QString &shotName)
+    {
+        auto *win = qobject_cast<QQuickWindow *>(m_engine.rootObjects().value(0));
+        if (!win)
+            return;
+        QFile f(m_out + QStringLiteral("/texts.jsonl"));
+        if (!f.open(QIODevice::Append))
+            return;
+        std::function<void(QQuickItem *, QRectF, QString, QString, QString)> walk = [&](QQuickItem *it, QRectF seen, QString layer, QString box, QString panel) {
+            if (!it->isVisible() || it->opacity() < 0.05)
+                return;
+            const QRectF at = it->mapRectToScene(QRectF(0, 0, it->width(), it->height()));
+            const QString cls = QString::fromLatin1(it->metaObject()->className());
+            if (cls.contains(QLatin1String("PopupItem")))
+                layer = QStringLiteral("popup%1").arg(quintptr(it));
+            if (it->clip())
+                seen = seen.intersected(at);
+            if (cls.startsWith(QLatin1String("Panel_QML")))
+                panel = QStringLiteral("%1,%2").arg(at.left()).arg(at.right());
+            if (it->inherits("QQuickAbstractButton"))
+                box = QStringLiteral("%1,%2").arg(at.left()).arg(at.right());
+            if (it->inherits("QQuickText")) {
+                const QString text = it->property("text").toString();
+                const double w = it->property("contentWidth").toDouble(), h = it->property("contentHeight").toDouble();
+                const int align = it->property("effectiveHorizontalAlignment").toInt();
+                double x = at.left();
+                if (align == Qt::AlignRight) x = at.right() - w;
+                else if (align == Qt::AlignHCenter) x = at.center().x() - w / 2;
+                const QRectF ink(x, at.top(), w, h);
+                if (!text.trimmed().isEmpty() && seen.intersects(ink))
+                    f.write(QJsonDocument(QJsonObject{{"shot", shotName}, {"text", text}, {"x", x}, {"y", at.top()}, {"w", w}, {"h", h}, {"itemW", it->width()},
+                                                      {"cut", it->property("truncated").toBool()}, {"layer", layer}, {"box", box}, {"panel", panel}, {"winW", win->width()}})
+                                .toJson(QJsonDocument::Compact) + '\n');
+            }
+            for (QQuickItem *c : it->childItems())
+                walk(c, seen, layer, box, panel);
+        };
+        walk(win->contentItem(), QRectF(0, 0, win->width(), win->height()), QStringLiteral("page"), QString(), QString());
+    }
+
     void shot(const QString &name)
     {
+        if (qEnvironmentVariableIsSet("BELDEX_GUI_TOUR_TEXTS"))
+            dumpTexts(name);
         if (m_engine.rootObjects().isEmpty())
             return;
         if (auto *win = qobject_cast<QQuickWindow *>(m_engine.rootObjects().first())) {
@@ -2385,6 +3190,7 @@ private:
     WalletManager &m_mgr;
     QString m_out;
     std::vector<std::pair<int, std::function<void()>>> m_steps;
+    std::shared_ptr<QStringList> m_seen = std::make_shared<QStringList>();
     size_t m_i = 0;
     int m_failures = 0;
     int m_walletErrors = 0;

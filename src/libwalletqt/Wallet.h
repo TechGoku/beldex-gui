@@ -12,6 +12,7 @@
 #include <QElapsedTimer>
 #include <QTimer>
 #include <QSet>
+#include <QUrl>
 #include <QVariant>
 
 #include <atomic>
@@ -86,6 +87,7 @@ class Wallet : public QObject {
     Q_PROPERTY(QVariantList bnsRecords READ bnsRecords NOTIFY bnsChanged)
 
     // privacy tokens: testnet only (mainnet has no tokens yet)
+    Q_PROPERTY(QString description READ description WRITE setDescription NOTIFY descriptionChanged)   // kept inside the wallet file
     Q_PROPERTY(bool tokensEnabled READ tokensEnabled CONSTANT)
     Q_PROPERTY(QString spendPublicKey READ spendPublicKey CONSTANT)          // token ownership is by this key
     Q_PROPERTY(TokenRegistry *tokenRegistry READ tokenRegistry CONSTANT)
@@ -96,6 +98,7 @@ class Wallet : public QObject {
     Q_PROPERTY(QString busyText READ busyText NOTIFY busyChanged)
 
 public:
+    static constexpr const char *kDescriptionAttr = "wallet2.description";   // core's own: the command line wallet reads it too
     static constexpr const char *kRestoreHeightAttr = "beldex-gui.restore-height";
     static constexpr const char *kRestorePendingAttr = "beldex-gui.restore-pending";
     // The height the wallet had when a rescan was asked for; empty once synced. Still there or above on opening: the
@@ -115,6 +118,8 @@ public:
     int netType() const { return int(m_net); }
     QString netName() const;
     bool watchOnly() const { return m_watchOnly; }
+    QString description() const { return m_description; }
+    void setDescription(const QString &text);
     QString primaryAddress() const { return m_primaryAddress; }
 
     int accountIndex() const { return m_account; }
@@ -184,6 +189,12 @@ public:
     // tokenId: send that privacy token instead of BDX (amounts in the token's units).
     Q_INVOKABLE void createTransaction(const QVariantList &destinations, bool flash, const QString &tokenId = QString());
     Q_INVOKABLE void createSweepAll(bool flash);
+    // BDX that nobody can spend for the next `blocks` blocks. all: the whole unlocked balance, to the one address given
+    // (none = this account).
+    Q_INVOKABLE void createLocked(const QVariantList &destinations, double blocks, bool all);
+    // Destroys BDX for good: an amount, or (empty amount) the coins a transaction brought.
+    Q_INVOKABLE void burnCoins(const QString &amount, const QString &txid);
+    Q_INVOKABLE static QString blocksAsTime(double blocks);   // "about 3.5 days"
     // what: a token id, "bdx" or "all" (BDX and every token); address empty = this account.
     Q_INVOKABLE void sweep(const QString &what, const QString &address, bool flash);
     Q_INVOKABLE void estimateFee(int recipients, bool flash);   // emits feeEstimated
@@ -199,6 +210,19 @@ public:
     // --- master node staking ---------------------------------------------------------------
     Q_INVOKABLE void stake(const QString &masterNodeKey, const QString &amount);
     Q_INVOKABLE void requestStakeUnlock(const QString &masterNodeKey);
+    // What a registration command says, for the user to check before anything is prepared. `text` may be the node's whole
+    // output. {command, key, cut, stake, reserved: [{address, amount, mine}], open, expires} or {error}; {} when empty.
+    Q_INVOKABLE QVariantMap parseRegistration(const QString &text) const;
+    Q_INVOKABLE void registerMasterNode(const QString &text);
+
+    // --- tools (what else the command line wallet can do) -----------------------------------
+    // One of IWallet::tool's operations, off the GUI thread -> toolDone(op, result); a failure has result.error. Files may
+    // be file: URLs. Those that prove, sign, send or reveal something need args.password (see kPasswordTools).
+    Q_INVOKABLE void runTool(const QString &op, const QVariantMap &args);
+    // "sweepCoin" {keyImage, address}, "sweepBelow" {amount, address}, "sweepUnmixable" -> transactionCreated
+    Q_INVOKABLE void toolTransaction(const QString &op, const QVariantMap &args, bool flash);
+    // View-only wallet: the prepared transaction goes to a file, to be signed by the wallet with the spend key.
+    Q_INVOKABLE void saveUnsignedTransaction(PendingTransaction *tx, const QUrl &file);
 
     // --- BNS -------------------------------------------------------------------------------
     // fields: name, years ("1y"…), owner, backupOwner, bchat, wallet, belnet, eth
@@ -241,6 +265,8 @@ signals:
     void secretsReady(const QVariantMap &secrets);  // {} if the password was wrong
     void transactionApprovalMissing();              // commitTransaction refused: no approval pending
     void passwordChangeDone(bool ok);
+    void toolDone(const QString &op, const QVariantMap &result);
+    void descriptionChanged();
     void messageSigned(const QString &signature);
     void messageVerified(bool valid);
     void txKeyReady(const QString &txid, const QString &key);
@@ -316,6 +342,11 @@ private:
     std::unique_ptr<bdx::IWallet> m_w;
     std::unique_ptr<WalletListenerProxy> m_listener;
     QThreadPool m_worker;
+    // What the user asked for and hasn't begun yet, and what is running for them now (see expectUserJob).
+    std::atomic<int> m_userWaiting{0}, m_userRunning{0};
+    QTimer m_unblock;
+    void expectUserJob();
+    struct UserJob;   // on the worker, for as long as the job runs
     QTimer m_poll;
     bool m_pollInFlight = false;
     int m_pollTick = 0;
@@ -356,6 +387,8 @@ private:
     quint64 m_lastNetHeight = 0;
     QElapsedTimer m_lastNetClock;
     bdx::ConnStatus m_conn = bdx::ConnStatus::Disconnected;
+    QString m_description;
+    bool parseDestinations(const QVariantList &destinations, std::optional<int> decimals, QStringList &addrs, QList<quint64> &amounts);
     quint64 m_height = 0, m_daemonHeight = 0, m_restoreHeight = 0, m_syncStartHeight = 0;
     bool m_synced = false;
     std::atomic<bool> m_committing{false};  // a transaction is being sent: closing must not cut its request short

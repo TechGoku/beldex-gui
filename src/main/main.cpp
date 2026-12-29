@@ -10,6 +10,7 @@
 #include "security/Hardening.h"
 #include "security/Security.h"
 #include "ScreenshotTour.h"
+#include "Language.h"
 #include "WindowChrome.h"
 
 #include <QFileInfo>
@@ -76,9 +77,13 @@ int main(int argc, char *argv[])
     QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/qt/qml/BeldexGui/images/logo-icon.png")));
 
     for (const char *f : {":/qt/qml/BeldexGui/fonts/Michroma-Regular.ttf", ":/qt/qml/BeldexGui/fonts/SpaceMono-Regular.ttf",
-                          ":/qt/qml/BeldexGui/fonts/SpaceMono-Bold.ttf"})
+                          ":/qt/qml/BeldexGui/fonts/SpaceMono-Bold.ttf", ":/qt/qml/BeldexGui/fonts/DejaVuSansMono.ttf",
+                          ":/qt/qml/BeldexGui/fonts/DejaVuSansMono-Bold.ttf"})
         if (QFontDatabase::addApplicationFont(QString::fromLatin1(f)) < 0)
             qWarning("Failed to load font %s", f);
+    // Neither Michroma nor Space Mono has Cyrillic letters.
+    QFontDatabase::addApplicationFallbackFontFamily(QChar::Script_Cyrillic, QStringLiteral("DejaVu Sans Mono"));
+    Language::instance();   // before anything makes a text
 
     // Basic is the most customisable built-in style; every control is restyled in qml/components.
     QQuickStyle::setStyle(QStringLiteral("Basic"));
@@ -97,6 +102,7 @@ int main(int argc, char *argv[])
     }
 
     QQmlApplicationEngine engine;
+    Language::instance()->setEngine(&engine);
     engine.addImageProvider(QStringLiteral("qrcode"), new QRCodeImageProvider);
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app, [] { QCoreApplication::exit(1); },
                      Qt::QueuedConnection);

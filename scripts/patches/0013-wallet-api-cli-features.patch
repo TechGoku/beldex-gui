@@ -1,0 +1,712 @@
+--- a/src/wallet/wallet2.cpp
++++ b/src/wallet/wallet2.cpp
+@@ -3305,6 +3305,8 @@
+     else if (const auto* zy_in = std::get_if<cryptonote::txin_zy_input>(&in))
+       entry.first->second.m_rings.push_back(std::make_pair(zy_in->k_image, zy_in->key_offsets));
+   }
++  if (tx.type == txtype::coin_burn)   // the amount burned is only in there
++    entry.first->second.m_tx = (const cryptonote::transaction_prefix&)tx;
+   entry.first->second.m_block_height = height;
+   entry.first->second.m_timestamp = ts;
+   entry.first->second.m_unlock_time = tx.unlock_time;
+@@ -16749,7 +16751,7 @@
+     const transfer_details &td = m_transfers[i];
+     if (td.m_frozen)
+       continue;
+-    uint64_t amount = td.amount();
++    uint64_t amount = td.m_token_id == crypto::null_tid ? td.amount() : 0;  // BDX only: tokens have units of their own
+     if (td.m_spent)
+       spent += amount;
+     else
+@@ -16762,7 +16764,7 @@
+     const transfer_details &td = m_transfers[i + offset];
+     if (td.m_frozen)
+       continue;
+-    uint64_t amount = td.amount();
++    uint64_t amount = td.m_token_id == crypto::null_tid ? td.amount() : 0;  // BDX only: tokens have units of their own
+     if (td.m_spent)
+       spent += amount;
+     else
+@@ -17535,7 +17537,9 @@
+ 
+   const size_t offset = outputs.first;
+   const size_t original_size = m_transfers.size();
+-  m_transfers.resize(offset + outputs.second.size());
++  // An older file knows fewer outputs than this wallet does: never drop the newer ones.
++  if (offset + outputs.second.size() > original_size)
++    m_transfers.resize(offset + outputs.second.size());
+   for (size_t i = 0; i < offset; ++i)
+     m_transfers[i].m_key_image_request = false;
+   for (size_t i = 0; i < outputs.second.size(); ++i)
+@@ -17554,6 +17558,10 @@
+               && get_transaction_prefix_hash(td.m_tx) == get_transaction_prefix_hash(org_td.m_tx)) {
+ 
+         // copy anyway, since the comparison does not include ancillary fields which may have changed
++        // (but what this wallet knows of its own coin, spent or frozen, stays)
++        td.m_spent = td.m_spent || org_td.m_spent;
++        td.m_spent_height = std::max(td.m_spent_height, org_td.m_spent_height);
++        td.m_frozen = org_td.m_frozen;
+         m_transfers[i + offset] = std::move(td);
+         continue;
+       }
+--- a/src/wallet/api/wallet.cpp
++++ b/src/wallet/api/wallet.cpp
+@@ -617,7 +617,7 @@
+         view_wallet->generate(path, password, address, viewkey);
+ 
+         // Export/Import outputs
+-        auto outputs = w->export_outputs();
++        auto outputs = w->export_outputs(true /* all: the copy starts with none */);
+         view_wallet->import_outputs(outputs);
+ 
+         // Copy scanned blockchain
+@@ -3585,6 +3585,7 @@
+     {
+         std::map<crypto::token_id, uint64_t> token_received;
+         wallet()->check_tx_key(txid, tx_key, additional_tx_keys, info.address, received, in_pool, confirmations, token_received);
++        m_check_found_tokens = !token_received.empty();
+         clearStatus();
+         return true;
+     }
+@@ -3648,6 +3649,7 @@
+     {
+         std::map<crypto::token_id, uint64_t> token_received;
+         good = wallet()->check_tx_proof(txid, info.address, info.is_subaddress, message, signature, received, in_pool, confirmations, token_received);
++        m_check_found_tokens = !token_received.empty();
+         clearStatus();
+         return true;
+     }
+@@ -4368,6 +4370,430 @@
+   return transaction;
+ }
+ 
++EXPORT
++std::vector<Wallet::CoinInfo> WalletImpl::unspentCoins() const
++{
++  std::vector<CoinInfo> out;
++  auto w = wallet();
++  tools::wallet2::transfer_container transfers;
++  w->get_transfers(transfers);
++  for (const auto& td : transfers)
++  {
++    if (td.m_spent)
++      continue;
++    auto& c = out.emplace_back();
++    if (td.m_key_image_known)
++      c.key_image = tools::type_to_hex(td.m_key_image);
++    c.txid = tools::type_to_hex(td.m_txid);
++    if (td.m_token_id != crypto::null_tid)
++      c.token_id = tools::type_to_hex(td.m_token_id);
++    c.amount = td.amount();
++    c.block_height = td.m_block_height;
++    c.account = td.m_subaddr_index.major;
++    c.index = td.m_subaddr_index.minor;
++    c.unlocked = w->is_transfer_unlocked(td);
++    c.frozen = w->frozen(td);
++  }
++  return out;
++}
++
++EXPORT
++bool WalletImpl::setCoinFrozen(const std::string& key_image, bool frozen)
++{
++  clearStatus();
++  crypto::key_image ki;
++  if (!tools::hex_to_type(key_image, ki))
++  {
++    setStatusError(tr("Failed to parse key image"));
++    return false;
++  }
++  try
++  {
++    auto w = wallet();
++    if (frozen) w->freeze(ki);
++    else        w->thaw(ki);
++    return true;
++  }
++  catch (const std::exception& e)
++  {
++    setStatusError(e.what());
++    return false;
++  }
++}
++
++EXPORT
++PendingTransaction* WalletImpl::sweepCoinTransaction(const std::string& key_image, const std::string& address, uint32_t priority)
++{
++  auto* transaction = new PendingTransactionImpl(*this);
++  crypto::key_image ki;
++  cryptonote::address_parse_info info;
++  auto w = wallet();
++  if (!tools::hex_to_type(key_image, ki))
++    transaction->setError(tr("Failed to parse key image"));
++  else if (!cryptonote::get_account_address_from_str(info, w->nettype(), address) || info.has_payment_id)
++    transaction->setError(tr("failed to parse address"));
++  else
++  {
++    try
++    {
++      transaction->m_pending_tx = w->create_transactions_single(ki, info.address, info.is_subaddress, 1, cryptonote::TX_OUTPUT_DECOYS, 0 /* unlock_time */, priority, {});   // BDX only
++      if (transaction->m_pending_tx.empty())
++        transaction->setError(tr("No outputs found, or the wallet is not ready"));
++    }
++    catch (const std::exception& e)
++    {
++      transaction->setError(e.what());
++    }
++  }
++  return transaction;
++}
++
++EXPORT
++PendingTransaction* WalletImpl::sweepBelowTransaction(uint64_t threshold, const std::string& address, uint32_t priority, uint32_t account)
++{
++  auto* transaction = new PendingTransactionImpl(*this);
++  cryptonote::address_parse_info info;
++  auto w = wallet();
++  if (threshold == 0)   // core takes 0 as "no limit"
++    transaction->setError(tr("invalid amount threshold"));
++  else if (!cryptonote::get_account_address_from_str(info, w->nettype(), address) || info.has_payment_id)
++    transaction->setError(tr("failed to parse address"));
++  else
++  {
++    try
++    {
++      // Every address of the account: without a list core picks one of them at random.
++      std::set<uint32_t> indices;
++      for (uint32_t i = 0; i < w->get_num_subaddresses(account); ++i)
++        indices.insert(i);
++      transaction->m_pending_tx = w->create_transactions_all(threshold, info.address, info.is_subaddress, 1, cryptonote::TX_OUTPUT_DECOYS, 0 /* unlock_time */, priority, {}, account, indices);
++      if (transaction->m_pending_tx.empty())
++        transaction->setError(tr("No outputs found, or the wallet is not ready"));
++    }
++    catch (const std::exception& e)
++    {
++      transaction->setError(e.what());
++    }
++  }
++  return transaction;
++}
++
++EXPORT
++PendingTransaction* WalletImpl::createLockedTransaction(const std::vector<std::string>& addresses, const std::vector<uint64_t>& amounts,
++                                                        uint64_t lock_blocks, uint32_t priority, uint32_t account, uint64_t& unlock_height)
++{
++  unlock_height = 0;
++  auto* transaction = new PendingTransactionImpl(*this);
++  const bool all = amounts.empty();
++  auto fail = [&](const std::string& why) { transaction->m_pending_tx.clear(); transaction->setError(why); return transaction; };
++  if (lock_blocks == 0 || lock_blocks > 1000000)   // the command line wallet's limit
++    return fail(tr("Lock for 1 to 1,000,000 blocks"));
++  if (priority == tools::tx_priority_flash)
++    return fail(tr("A locked payment can't be sent as flash"));
++  if (addresses.empty() || (all ? addresses.size() != 1 : addresses.size() != amounts.size()))
++    return fail(tr("Destinations and amounts are unequal"));
++  auto w = wallet();
++  if (w->watch_only())
++    return fail(tr("A view-only wallet can't do this"));
++  try
++  {
++    cryptonote::address_parse_info info;
++    std::vector<cryptonote::tx_destination_entry> dsts;
++    std::vector<uint8_t> extra;
++    std::string extra_nonce;
++    for (size_t i = 0; i < addresses.size(); ++i)
++    {
++      if (!cryptonote::get_account_address_from_str(info, w->nettype(), addresses[i]))
++        return fail(tr("Invalid destination address"));
++      if (info.has_payment_id)
++      {
++        if (!extra_nonce.empty())
++          return fail(tr("a single transaction cannot use more than one payment id"));
++        cryptonote::set_encrypted_payment_id_to_tx_extra_nonce(extra_nonce, info.payment_id);
++      }
++      if (all)
++        break;
++      if (amounts[i] == 0)
++        return fail(tr("one of destinations is zero"));
++      cryptonote::tx_destination_entry de;
++      de.original = addresses[i];
++      de.addr = info.address;
++      de.amount = amounts[i];
++      de.is_subaddress = info.is_subaddress;
++      de.is_integrated = info.has_payment_id;
++      dsts.push_back(de);
++    }
++    if (!extra_nonce.empty() && !cryptonote::add_extra_nonce_to_tx_extra(extra, extra_nonce))
++      return fail(tr("failed to set up payment id, though it was decoded correctly"));
++
++    // The node's height, not the wallet's own: that may be behind, and the lock would be shorter than asked for.
++    std::string err;
++    const uint64_t height = w->get_daemon_blockchain_height(err);
++    if (!err.empty() || height == 0)
++      return fail(tr("no connection to daemon. Please make sure daemon is running."));
++    const uint64_t unlock = height + lock_blocks;
++    if (all)
++    {
++      std::set<uint32_t> indices;   // every address of the account: without a list core picks one of them at random
++      for (uint32_t i = 0; i < w->get_num_subaddresses(account); ++i)
++        indices.insert(i);
++      transaction->m_pending_tx = w->create_transactions_all(0, info.address, info.is_subaddress, 1, cryptonote::TX_OUTPUT_DECOYS, unlock, priority, extra, account, indices,
++                                                             std::nullopt, cryptonote::txtype::standard, tools::wallet2::sweep_selection_mode::native_only);
++    }
++    else
++    {
++      auto hf_version = w->get_hard_fork_version();
++      if (!hf_version)
++        return fail(tools::ERR_MSG_NETWORK_VERSION_QUERY_FAILED);
++      auto params = tools::wallet2::construct_params(*hf_version, cryptonote::txtype::standard, priority);
++      transaction->m_pending_tx = w->create_transactions_2(dsts, cryptonote::TX_OUTPUT_DECOYS, unlock, priority, extra, account, {}, params);
++    }
++    if (transaction->m_pending_tx.empty())
++      return fail(tr("No outputs found, or the wallet is not ready"));
++    // Never let one go out that isn't locked after all.
++    for (const auto& ptx : transaction->m_pending_tx)
++      if (std::count(ptx.tx.output_unlock_times.begin(), ptx.tx.output_unlock_times.end(), unlock) == 0)
++        return fail(tr("The payment could not be locked"));
++    unlock_height = unlock;
++  }
++  catch (const std::exception& e)
++  {
++    return fail(e.what());
++  }
++  return transaction;
++}
++
++EXPORT
++PendingTransaction* WalletImpl::createBurnTransaction(uint64_t amount, const std::string& txid, uint32_t priority, uint32_t account, uint64_t& burned)
++{
++  burned = 0;
++  auto* transaction = new PendingTransactionImpl(*this);
++  auto fail = [&](const std::string& why) { transaction->m_pending_tx.clear(); transaction->setError(why); return transaction; };
++  crypto::hash hash;
++  if ((amount == 0) == txid.empty())
++    return fail(tr("Give either an amount or a transaction"));
++  if (!txid.empty() && !tools::hex_to_type(txid, hash))
++    return fail(tr("That is not a transaction ID"));
++  if (priority == tools::tx_priority_flash)
++    return fail(tr("Coins can't be burned with a flash transaction"));
++  auto w = wallet();
++  if (w->watch_only())
++    return fail(tr("A view-only wallet can't do this"));
++  try
++  {
++    uint64_t expected = 0;
++    if (amount)
++    {
++      auto hf_version = w->get_hard_fork_version();
++      if (!hf_version)
++        return fail(tools::ERR_MSG_NETWORK_VERSION_QUERY_FAILED);
++      auto params = tools::wallet2::construct_params(*hf_version, cryptonote::txtype::coin_burn, priority, amount);
++      transaction->m_pending_tx = w->create_transactions_2({}, cryptonote::TX_OUTPUT_DECOYS, 0, priority, {}, account, {}, params);
++    }
++    else
++    {
++      // BDX only: core would take a token coin as well, and destroy the tokens with it.
++      tools::wallet2::transfer_container transfers;
++      w->get_transfers(transfers);
++      std::vector<crypto::key_image> coins;
++      bool known = false;
++      for (const auto& td : transfers)
++      {
++        if (td.m_txid != hash || td.m_token_id != crypto::null_tid)
++          continue;
++        known = true;
++        if (!td.m_spent && !td.m_frozen && td.m_key_image_known && w->is_transfer_unlocked(td))
++        {
++          coins.push_back(td.m_key_image);
++          expected += td.amount();
++        }
++      }
++      if (coins.empty())
++        return fail(known ? tr("Its coins are spent, frozen or still locked") : tr("This wallet received no BDX in that transaction"));
++      transaction->m_pending_tx = w->create_transactions_burn(coins, 1, cryptonote::TX_OUTPUT_DECOYS, 0, priority, {});
++    }
++    if (transaction->m_pending_tx.empty())
++      return fail(tr("No outputs found, or the wallet is not ready"));
++    // Core puts the whole amount into every transaction it needs: two of them would burn it twice.
++    if (transaction->m_pending_tx.size() != 1)
++      return fail(tr("This needs more than one transaction. Burn a smaller amount, or combine your coins first by sending them to yourself"));
++    const auto& ptx = transaction->m_pending_tx.front();
++    const uint64_t in_tx = cryptonote::get_burned_amount_from_tx_extra(ptx.tx.extra);
++    if (ptx.tx.type != cryptonote::txtype::coin_burn || in_tx == 0 || in_tx > ptx.fee || (amount ? in_tx != amount : ptx.fee != expected))
++      return fail(tr("The transaction would not burn what was asked for"));
++    burned = in_tx;
++  }
++  catch (const std::exception& e)
++  {
++    return fail(e.what());
++  }
++  return transaction;
++}
++
++EXPORT
++std::string WalletImpl::encryptedSeed(const std::string& passphrase) const
++{
++  clearStatus();
++  if (checkBackgroundSync("cannot get seed"))
++    return "";
++  epee::wipeable_string seed;
++  auto w = wallet();
++  if (passphrase.empty() || w->watch_only() || !w->is_deterministic() || !w->get_seed(seed, passphrase))
++  {
++    setStatusError(tr("This wallet has no seed to encrypt"));
++    return "";
++  }
++  return std::string(seed.data(), seed.size());
++}
++
++EXPORT
++bool WalletImpl::setTxKey(const std::string& txid_str, const std::string& tx_key_str)
++{
++  clearStatus();
++  crypto::hash txid;
++  std::vector<crypto::secret_key> keys;
++  if (!tools::hex_to_type(txid_str, txid))
++  {
++    setStatusError(tr("Failed to parse txid"));
++    return false;
++  }
++  if (tx_key_str.empty() || tx_key_str.size() % 64)
++  {
++    setStatusError(tr("Failed to parse tx key"));
++    return false;
++  }
++  for (size_t i = 0; i < tx_key_str.size(); i += 64)
++    if (!tools::hex_to_type(std::string_view{tx_key_str}.substr(i, 64), keys.emplace_back()))
++    {
++      setStatusError(tr("Failed to parse tx key"));
++      return false;
++    }
++  try
++  {
++    // Checked by core against the transaction on the chain.
++    wallet()->set_tx_key(txid, keys[0], {keys.begin() + 1, keys.end()});
++    return true;
++  }
++  catch (const std::exception& e)
++  {
++    setStatusError(e.what());
++    return false;
++  }
++}
++
++EXPORT
++std::string WalletImpl::signMessageAs(const std::string& message, uint32_t account, uint32_t index)
++{
++  clearStatus();
++  if (checkBackgroundSync("cannot sign message"))
++    return "";
++  auto w = wallet();
++  if (w->watch_only())
++  {
++    setStatusError(tr("Wallet is view only"));
++    return "";
++  }
++  return w->sign(message, {account, index});
++}
++
++EXPORT
++std::vector<bnsInfo> WalletImpl::bnsLookup(const std::string& name_)
++{
++  clearStatus();
++  std::vector<bnsInfo> out;
++  try
++  {
++    const std::string name = tools::lowercase_ascii_string(name_);
++    auto w = wallet();
++    auto [success, response] = w->bns_names_to_owners({{"name_hash", std::vector<std::string>{bns::name_to_base64_hash(name)}}});
++    if (!success)
++    {
++      setStatusError(tr("Connection to daemon failed when requesting BNS names"));
++      return out;
++    }
++    for (const auto& entry : response)
++    {
++      auto value = [&](const char* key, bns::mapping_type type) -> std::string {
++        auto it = entry.find(key);
++        if (it == entry.end() || !it->is_string())
++          return "";
++        const auto& hex = it->template get_ref<const std::string&>();
++        bns::mapping_value mv;
++        if (hex.empty() || !oxenc::is_hex(hex) || !bns::mapping_value::validate_encrypted(type, oxenc::from_hex(hex), &mv) || !mv.decrypt(name, type))
++          return "";
++        return mv.to_readable_value(w->nettype(), type);
++      };
++      auto& info = out.emplace_back();
++      info.name = name;
++      info.name_hash = entry.value("name_hash", "");
++      info.owner = entry.value("owner", "");
++      if (entry.contains("backup_owner") && entry["backup_owner"].is_string())
++        info.backup_owner = entry["backup_owner"];
++      info.update_height = entry.value("update_height", uint64_t{0});
++      if (entry.contains("expiration_height") && entry["expiration_height"].is_number())
++        info.expiration_height = entry["expiration_height"];
++      else
++        info.expiration_height = 0;
++      info.value_bchat = value("encrypted_bchat_value", bns::mapping_type::bchat);
++      info.value_wallet = value("encrypted_wallet_value", bns::mapping_type::wallet);
++      info.value_belnet = value("encrypted_belnet_value", bns::mapping_type::belnet);
++      info.value_eth_addr = value("encrypted_eth_addr_value", bns::mapping_type::eth_addr);
++    }
++  }
++  catch (const std::exception& e)
++  {
++    setStatusError(std::string{tr("Failed to build or parse BNS request: ")} + e.what());
++    out.clear();
++  }
++  return out;
++}
++
++EXPORT
++bool WalletImpl::importKeyImages(std::string_view filename, uint64_t& height, uint64_t& spent, uint64_t& unspent)
++{
++  clearStatus();
++  if (checkBackgroundSync("cannot import key images"))
++    return false;
++  if (!trustedDaemon())
++  {
++    setStatusError(tr("Key images can only be imported with a trusted daemon"));
++    return false;
++  }
++  try
++  {
++    height = wallet()->import_key_images_from_file(fs::u8path(filename), spent, unspent);
++    return true;
++  }
++  catch (const std::exception& e)
++  {
++    setStatusError(std::string(tr("Failed to import key images: ")) + e.what());
++    return false;
++  }
++}
++
++EXPORT
++PendingTransaction* WalletImpl::registerMasterNodePending(const std::string& command)
++{
++  PendingTransactionImpl * transaction = new PendingTransactionImpl(*this);
++
++  std::istringstream in{command};
++  std::vector<std::string> args{std::istream_iterator<std::string>{in}, {}};
++  if (!args.empty() && args.front() == "register_master_node")
++    args.erase(args.begin());
++
++  // Account 0, like staking: only the primary address can operate a master node.
++  auto result = wallet()->create_register_master_node_tx(args, 0);
++  if (result.status != tools::wallet2::register_master_node_result_status::success)
++  {
++    LOG_ERROR("Failed to create a master node registration: " << result.msg);
++    transaction->setError(result.msg);
++    return transaction;
++  }
++
++  transaction->m_pending_tx = {result.ptx};
++  return transaction;
++}
++
+ EXPORT
+ StakeUnlockResult* WalletImpl::canRequestStakeUnlock(const std::string &mn_key)
+ {
+--- a/src/wallet/api/wallet.h
++++ b/src/wallet/api/wallet.h
+@@ -160,6 +160,20 @@
+     void setSubaddressLabel(uint32_t accountIndex, uint32_t addressIndex, const std::string &label) override;
+ 
+     PendingTransaction* stakePending(const std::string& master_node_key, const uint64_t& amount) override;
++    PendingTransaction* registerMasterNodePending(const std::string& command) override;
++    std::vector<CoinInfo> unspentCoins() const override;
++    bool setCoinFrozen(const std::string& key_image, bool frozen) override;
++    PendingTransaction* sweepCoinTransaction(const std::string& key_image, const std::string& address, uint32_t priority) override;
++    PendingTransaction* sweepBelowTransaction(uint64_t threshold, const std::string& address, uint32_t priority, uint32_t account) override;
++    PendingTransaction* createLockedTransaction(const std::vector<std::string>& addresses, const std::vector<uint64_t>& amounts,
++                                                uint64_t lock_blocks, uint32_t priority, uint32_t account, uint64_t& unlock_height) override;
++    PendingTransaction* createBurnTransaction(uint64_t amount, const std::string& txid, uint32_t priority, uint32_t account, uint64_t& burned) override;
++    std::string encryptedSeed(const std::string& passphrase) const override;
++    bool setTxKey(const std::string& txid, const std::string& tx_key) override;
++    std::string signMessageAs(const std::string& message, uint32_t account, uint32_t index) override;
++    std::vector<bnsInfo> bnsLookup(const std::string& name) override;
++    bool lastCheckFoundTokens() const override { return m_check_found_tokens; }
++    bool importKeyImages(std::string_view filename, uint64_t& height, uint64_t& spent, uint64_t& unspent) override;
+ 
+     StakeUnlockResult* canRequestStakeUnlock(const std::string &mn_key) override;
+ 
+@@ -328,6 +342,7 @@
+     bool bns_validate_years(std::string_view map_years, bns::mapping_years *mapping_years);
+ 
+ private:
++    std::atomic<bool> m_check_found_tokens{false};
+     friend class PendingTransactionImpl;
+     friend class UnsignedTransactionImpl;    
+     friend class TransactionHistoryImpl;
+--- a/src/wallet/api/wallet2_api.h
++++ b/src/wallet/api/wallet2_api.h
+@@ -144,6 +144,11 @@
+     virtual std::string confirmationMessage() const = 0;
+     virtual std::vector<std::string> paymentId() const = 0;
+     virtual std::vector<std::string> recipientAddress() const = 0;
++    /// What signing really pays: every output that doesn't come back to this wallet, from the data that gets signed.
++    /// (amount() and recipientAddress() repeat what the file claims, and only its first recipient.)
++    struct Payment { std::string address; uint64_t amount; };
++    /// False, with the reason in `error`, for a file that can't be reviewed: tokens, stakes and names, locked payments.
++    virtual bool payments(std::vector<Payment>& out, std::string& error) const = 0;
+     virtual uint64_t minMixinCount() const = 0;
+     /*!
+      * \brief txCount - number of transactions current transaction will be splitted to
+@@ -1356,6 +1361,52 @@
+     /// Prepare a staking transaction; return nullptr on failure
+     virtual PendingTransaction* stakePending(const std::string& master_node_key, const uint64_t& amount) = 0;
+ 
++    // --- what the command line wallet offers beyond the calls above ---
++
++    /// One output this wallet can still spend.
++    struct CoinInfo
++    {
++        std::string key_image;   // empty in a view-only wallet that hasn't imported it
++        std::string txid;
++        std::string token_id;    // empty = native BDX
++        uint64_t amount = 0;
++        uint64_t block_height = 0;
++        uint32_t account = 0;
++        uint32_t index = 0;
++        bool unlocked = false;
++        bool frozen = false;
++    };
++    virtual std::vector<CoinInfo> unspentCoins() const = 0;
++    /// A frozen coin is never picked for a payment.
++    virtual bool setCoinFrozen(const std::string& key_image, bool frozen) = 0;
++    /// Send one BDX coin, whole, to an address; or every coin below `threshold` of an account.
++    virtual PendingTransaction* sweepCoinTransaction(const std::string& key_image, const std::string& address, uint32_t priority) = 0;
++    virtual PendingTransaction* sweepBelowTransaction(uint64_t threshold, const std::string& address, uint32_t priority, uint32_t account) = 0;
++    /// Pay BDX that nobody, the receiver included, can spend for the next `lock_blocks` blocks (at most 1,000,000). Change
++    /// isn't locked longer than usual. No amounts: every unlocked coin of the account goes to the one address given.
++    /// `unlock_height` tells the block from which the coins can be spent.
++    virtual PendingTransaction* createLockedTransaction(const std::vector<std::string>& addresses, const std::vector<uint64_t>& amounts,
++                                                        uint64_t lock_blocks, uint32_t priority, uint32_t account, uint64_t& unlock_height) = 0;
++    /// Destroy coins: an amount of BDX, or (amount 0) every spendable BDX coin that transaction `txid` brought. `burned` tells
++    /// what is destroyed; the transaction's fee() contains it. Always a single transaction.
++    virtual PendingTransaction* createBurnTransaction(uint64_t amount, const std::string& txid, uint32_t priority, uint32_t account, uint64_t& burned) = 0;
++    /// The seed encrypted with a passphrase ("seed offset"): restoring needs both. Empty on failure.
++    virtual std::string encryptedSeed(const std::string& passphrase) const = 0;
++    virtual bool setTxKey(const std::string& txid, const std::string& tx_key) = 0;
++    /// Sign as one of this wallet's own addresses. Verify with verifySignedMessage().
++    virtual std::string signMessageAs(const std::string& message, uint32_t account, uint32_t index) = 0;
++    /// Who owns a BNS name and where it points. No entry: the name isn't registered.
++    virtual std::vector<bnsInfo> bnsLookup(const std::string& name) = 0;
++    /// Whether the last checkTxKey() / checkTxProof() also found privacy tokens, which `received` doesn't count.
++    virtual bool lastCheckFoundTokens() const = 0;
++    /// importKeyImages(), also telling what it found.
++    virtual bool importKeyImages(std::string_view filename, uint64_t& height, uint64_t& spent, uint64_t& unspent) = 0;
++
++    /// Prepare a master node registration from the command that the node's `prepare_registration` printed
++    /// ("register_master_node <operator cut> <address> <portion> [...] <expiry> <node key> <signature>").
++    /// Nothing is sent until it is committed. Dispose of the result like any other pending transaction.
++    virtual PendingTransaction* registerMasterNodePending(const std::string& command) = 0;
++
+     virtual StakeUnlockResult* canRequestStakeUnlock(const std::string &mn_key) = 0;
+ 
+     virtual StakeUnlockResult* requestStakeUnlock(const std::string &mn_key) = 0;
+--- a/src/wallet/api/unsigned_transaction.cpp
++++ b/src/wallet/api/unsigned_transaction.cpp
+@@ -297,6 +297,47 @@
+ }
+ 
+ EXPORT
++bool UnsignedTransactionImpl::payments(std::vector<Payment>& out, std::string& error) const
++{
++    auto w = m_wallet.wallet();
++    out.clear();
++    for (const auto& tx : m_unsigned_tx_set.txes)
++    {
++        if (tx.tx_type != cryptonote::txtype::standard)
++        {
++            error = tr("Only ordinary payments can be signed from a file");
++            return false;
++        }
++        if (tx.unlock_time != 0)
++        {
++            error = tr("This file locks the payment for some time, which can't be reviewed here");
++            return false;
++        }
++        for (const auto& dst : tx.splitted_dsts)
++        {
++            if (dst.token_id != crypto::null_tid)
++            {
++                error = tr("Token payments can't be reviewed from a file yet");
++                return false;
++            }
++            if (dst.amount == 0)
++                continue;
++            // Ours only if the whole address is: the file's own word on what is change counts for nothing.
++            const auto index = w->get_subaddress_index(dst.addr);
++            if (index && w->get_subaddress(*index) == dst.addr)
++                continue;
++            const auto address = cryptonote::get_account_address_as_str(w->nettype(), dst.is_subaddress, dst.addr);
++            auto it = std::find_if(out.begin(), out.end(), [&](const Payment& p) { return p.address == address; });
++            if (it == out.end())
++                out.push_back({address, dst.amount});
++            else
++                it->amount += dst.amount;
++        }
++    }
++    return true;
++}
++
++EXPORT
+ uint64_t UnsignedTransactionImpl::minMixinCount() const
+ {    
+     uint64_t min_mixin = ~0;  
+--- a/src/wallet/api/unsigned_transaction.h
++++ b/src/wallet/api/unsigned_transaction.h
+@@ -50,6 +50,7 @@
+     std::vector<uint64_t> mixin() const override;
+     std::vector<std::string> paymentId() const override;
+     std::vector<std::string> recipientAddress() const override;
++    bool payments(std::vector<Payment>& out, std::string& error) const override;
+     uint64_t txCount() const override;
+     // sign txs and save to file
+     bool sign(std::string_view signedFileName) override;
+--- a/src/wallet/api/transaction_history.cpp
++++ b/src/wallet/api/transaction_history.cpp
+@@ -159,6 +159,19 @@
+                 ti->m_transfers.push_back({d.amount, d.address, d.token_id});
+         }
+     };
++    // Burned coins are hidden in the fee, and what was sent may be locked for longer than the usual blocks.
++    auto apply_burn_and_lock = [](TransactionInfoImpl *ti, wallet::pay_type type, const std::vector<uint8_t> &extra, const std::vector<uint64_t> &unlock_times) {
++        if (ti->m_is_coin_burn) {
++            const uint64_t burned = cryptonote::get_burned_amount_from_tx_extra(extra);
++            if (burned <= ti->m_fee) {
++                ti->m_amount = burned;
++                ti->m_fee -= burned;
++            }
++        }
++        else if (type == wallet::pay_type::out)
++            for (uint64_t unlock : unlock_times)
++                ti->m_unlock_time = std::max<uint64_t>(ti->m_unlock_time, unlock);
++    };
+     w->get_payments(in_payments, min_height, max_height);
+     for (std::list<std::pair<crypto::hash, tools::wallet2::payment_details>>::const_iterator i = in_payments.begin(); i != in_payments.end(); ++i) {
+         const tools::wallet2::payment_details &pd = i->second;
+@@ -232,11 +245,14 @@
+ 
+         // single output transaction might contain multiple transfers
+         for (const auto &d: pd.m_dests) {
++            if (d.addr == cryptonote::null_address)   // core's placeholder in burns and names: nobody was paid
++                continue;
+             ti->m_transfers.push_back({d.amount, d.address(w->nettype(), pd.m_payment_id)});
+         }
+         ti->m_coinbase = false;
+         ti->m_description = w->get_tx_note(hash);
+         apply_view(ti, w->make_transfer_view(hash, pd));
++        apply_burn_and_lock(ti, pd.m_pay_type, pd.m_tx.extra, pd.m_unlock_times);
+         m_history.push_back(ti);
+     }
+ 
+@@ -272,6 +288,7 @@
+         ti->m_coinbase = false;
+         ti->m_description = w->get_tx_note(hash);
+         apply_view(ti, w->make_transfer_view(hash, pd));
++        apply_burn_and_lock(ti, pd.m_pay_type, pd.m_tx.extra, pd.m_tx.output_unlock_times);
+         m_history.push_back(ti);
+     }
+     

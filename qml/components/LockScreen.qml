@@ -51,11 +51,12 @@ Popup {
     Connections {
         target: Security
         function onUnlockFailed(m) { root.bioError = false; message.text = m; pw.field.forceActiveFocus() }
-        function onBiometricFailed(m) { if (root.visible) { root.bioError = true; message.text = m + " · use the password or try again" } }
+        function onBiometricFailed(m) { if (root.visible) { root.bioError = true; message.text = m + " · " + qsTr("use the password or try again") } }
         function onBiometricStateChanged() {
             if (root.visible && Security.biometricBusy && Security.biometricPrompt.length) {
                 root.bioError = true
-                message.text = Security.biometricPrompt + ", or type your password"
+                //: %1 is the system's own prompt, for example "Touch the fingerprint reader"
+                message.text = qsTr("%1, or type your password").arg(Security.biometricPrompt)
             }
         }
     }
@@ -94,7 +95,7 @@ Popup {
                 Layout.alignment: Qt.AlignHCenter
             }
             Text {
-                text: "Wallet locked"
+                text: qsTr("Wallet locked")
                 color: Theme.text
                 font.family: Theme.display
                 font.pixelSize: 15
@@ -111,13 +112,13 @@ Popup {
             }
             BdxTextField {
                 id: pw
-                label: "Password"
+                label: qsTr("Password")
                 echoMode: TextInput.Password
                 enabled: !Security.checking
                 onAccepted: root.submit()
             }
             BdxButton {
-                text: Security.checking ? "Checking…" : "Unlock"
+                text: Security.checking ? qsTr("Checking…") : /*: button: unlocks the wallet */ qsTr("Unlock")
                 variant: "primary"
                 enabled: !Security.checking
                 Layout.fillWidth: true
@@ -125,7 +126,9 @@ Popup {
             }
             BdxButton {
                 visible: root.bio
-                text: Security.biometricBusy ? "Waiting for " + Security.biometricName.toLowerCase() + "…" : "Unlock with " + Security.biometricName
+                //: %1 is the way to unlock: fingerprint, Windows Hello or Touch ID
+                text: Security.biometricBusy ? qsTr("Waiting for %1…").arg(App.biometricWord)
+                                             : /*: button; %1 is the way to unlock: Fingerprint, Windows Hello or Touch ID */ qsTr("Unlock with %1").arg(App.biometricLabel)
                 variant: "accent"
                 enabled: !Security.biometricBusy && !Security.checking
                 Layout.fillWidth: true
@@ -146,12 +149,12 @@ Popup {
                 Layout.alignment: Qt.AlignHCenter
                 spacing: 10
                 BdxButton {
-                    text: "Forgot password?"
+                    text: qsTr("Forgot password?")
                     compact: true
                     onClicked: { Security.cancelBiometric(); App.recoverPath = root.w.path; WalletManager.closeWallet() }
                 }
                 BdxButton {
-                    text: "Close wallet"
+                    text: qsTr("Close wallet")
                     compact: true
                     onClicked: { Security.cancelBiometric(); WalletManager.closeWallet() }
                 }

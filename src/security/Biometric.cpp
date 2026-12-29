@@ -94,7 +94,7 @@ bool BiometricAuth::showsOwnDialog() { return false; }   // fprintd: the app sho
 bool BiometricAuth::available(QString *name)
 {
     if (name)
-        *name = QObject::tr("Fingerprint");
+        *name = QStringLiteral("Fingerprint");   // App.biometricLabel translates it
     if (!QDBusConnection::systemBus().isConnected())
         return false;
     const QString dev = defaultDevice();
@@ -381,7 +381,7 @@ struct BiometricAuth::Impl {
 bool BiometricAuth::available(QString *name)
 {
     if (name)
-        *name = QObject::tr("Windows Hello");
+        *name = QStringLiteral("Windows Hello");
     RoInitialize(RO_INIT_MULTITHREADED);
     Com<IUserConsentVerifierStaticsAbi> s;
     if (!factory(kIidStatics, s))

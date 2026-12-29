@@ -6,7 +6,10 @@ import BeldexGui
 // and both entries match. Every place that sets a wallet password uses this, so the rules are the same everywhere.
 ColumnLayout {
     id: root
-    property string label: "Password"
+    property string label: qsTr("Password")
+    // Set it together with a label of your own: the default puts the label into a sentence, which suits few languages.
+    //: %1 is the label of the field above in small letters, for example "new password"
+    property string repeatLabel: qsTr("Repeat password")
     property bool sideBySide: false
     property alias password: pw.text
     readonly property var strength: Security.passwordStrength(pw.text)
@@ -35,10 +38,10 @@ ColumnLayout {
         }
         BdxTextField {
             id: pw2
-            label: "Repeat " + root.label.toLowerCase()
+            label: root.repeatLabel
             echoMode: TextInput.Password
             Layout.fillWidth: true
-            error: text.length > 0 && !root.matches ? "Passwords don't match" : ""
+            error: text.length > 0 && !root.matches ? qsTr("Passwords don't match") : ""
             onAccepted: if (root.valid) root.accepted()
         }
     }

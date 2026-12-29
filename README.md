@@ -24,14 +24,15 @@ There is no `beldex-wallet-rpc` process, no localhost RPC port, no Node.js and n
 |--------------|--------------|
 | Wizard       | Create a wallet (25-word seed backup plus a 3-word check), restore from seed (with restore height or date, optional seed offset), restore from keys / view-only, open from a folder or file. Mainnet, testnet or devnet. |
 | Overview     | Explorer-style stat grid (balance, unlocked, locked, staked, wallet and network height, sync % with time left, hard fork), recent transactions, address QR code. |
-| Send         | Several recipients, `beldex:` URI paste, address book picker, **Flash** transactions, fee estimate, send all, confirmation dialog. |
+| Send         | Several recipients, `beldex:` URI paste, address book picker, **Flash** transactions, fee estimate, send all, time-locked payments, confirmation dialog. |
 | Receive      | Accounts, subaddresses with editable labels, QR codes, payment links with amount and description. |
 | History      | Filters (in, out, rewards, stakes, BNS, pending), search, details dialog (note, tx key, explorer link), CSV export. |
-| Master Nodes | Your stakes with their status, stake to a master node, request stake unlock. |
+| Master Nodes | Your stakes with their status, stake to a master node, register your own node with the command from its `prepare_registration`, request stake unlock. |
 | BNS          | Your `.bdx` names (BChat, wallet, BelNet, ETH values), register for 1/2/5/10 years, renew, update. |
 | Tokens       | **Testnet only.** Privacy-token balances, send and sweep a token, create (register) a token, mint, burn, update metadata or hand over ownership, and a searchable copy of the chain's token registry (by ticker, name, id or owner). |
 | Contacts     | Address book stored inside the wallet file. |
-| Settings     | Node choice (public remote nodes or your own beldexd, RPC login, trusted flag), seed and keys behind a password, change password, rescan, sign/verify messages, about. |
+| Tools        | Proofs of payment, sender and balance; key images, outputs, view-only copies and offline signing; single coins (freeze, send, burn); sign and check files; BNS lookup, integrated address, encrypted seed and more. `docs/cli-parity.md` compares it with the command line wallet. |
+| Settings     | Node choice (public remote nodes or your own beldexd, RPC login, trusted flag), seed and keys behind a password, change password, rescan, sign/verify messages, language (English, German, Spanish, French, Portuguese, Russian; see `docs/languages.md`), about. |
 
 ## Architecture
 
@@ -64,7 +65,7 @@ The `bdx::IWallet` layer exists so the whole UI builds and runs **without** comp
 
 Tokens come from the explorer's `style.css` `:root` and live in [`qml/theme/Theme.qml`](qml/theme/Theme.qml):
 background `#0a0a0a` with a 30 px dot grid, panels `#0d0d0d`, borders `#1e1e1e` / `#2c2c2c`,
-accent green `#00d959`. Headings use **Michroma** and values use **Space Mono**; both are OFL and bundled in `fonts/`.
+accent green `#00d959`. Headings use **Michroma** and values use **Space Mono**; both are OFL and bundled in `fonts/`. Cyrillic letters come from **DejaVu Sans Mono**.
 Corners are square, the primary button is the explorer's white SEARCH block, and outlined chips mark navigation and network.
 
 | Wizard | Send | Master nodes |
@@ -284,9 +285,28 @@ automatically, and they should go upstream:
   `http_client::cancel()` (it left the 1 ms timeout in place for every later request on that client), and doesn't report
   a scan stopped on purpose as a wallet error. The app also repeats the stop until the scan has really ended.
 
+- **`0009`: every transaction downloaded the whole decoy distribution, several times.** `wallet2::get_outs` asked the
+  node for the rct output distribution from block 0 (with per-output indices for the native and token buckets) on every
+  construction attempt, and one send makes several (fee passes). On testnet that answer is 26 MB: 0.4 s from a local
+  node, but 7-30 s from the public node, sometimes past the 30 s RPC timeout, after which decoys were picked without it.
+  A send took up to a minute. The patch keeps the distribution in the wallet and on disk (`.output-distribution-<net>.cache`
+  next to the wallet, about 14 MB, shared by the wallets of that network), and later asks only for the newest blocks,
+  re-reading the last 100 and checking them against what it kept (a mismatch, e.g. after a reorg, means a full download).
+  The file is used only with the node it came from, so one node's answer can't go on choosing decoys after a change.
+  Once the wallet is synced the API's refresh thread tops it up in the background on its own connection. A node that
+  answers without the native/token buckets (older nodes, e.g. the mainnet public nodes today) is not asked again: core
+  can't use that answer, and downloading it cost about 10 s per send. Measured on testnet against the public node:
+  building a self-transfer took 35 s before, now 1.6-2.9 s right after opening the wallet (the rest is ordinary node
+  round trips). `BELDEX_WALLET_DECOY_PREFETCH=0` turns the background download off.
+
 - **`0010`: extra node connections didn't log in.** `http_client::copy_params_from` copied the login but not the flag that
   applies it, so requests on a copied client (such as the parallel block download of `0007`)
   went out without it and a node with `--rpc-login` refused them.
+
+- **`0013`: what the wallet library lacked for the Tools page.** Registering a master node, single coins, time locks, burning, the
+  encrypted seed, setting a transaction key, signing as a subaddress and BNS lookup existed only in the command line and RPC wallets.
+  It also fixes: a view-only copy failing for wallets with transactions; importing outputs dropping newer coins; key image totals
+  counting tokens as BDX; and offline signing, which now shows every recipient that is really signed for.
 
 - **`WalletImpl::stop()` couldn't stop a scan.** It took the refresh lock that the scan holds for its whole duration,
   then set `wallet2`'s atomic stop flag, so it only returned once the scan had finished. The patch sets the flag without
@@ -329,4 +349,4 @@ automatically, and they should go upstream:
 
 ## License
 
-BSD-3-Clause. Michroma and Space Mono are under the SIL Open Font License (see `fonts/`).
+BSD-3-Clause. Michroma and Space Mono are under the SIL Open Font License, DejaVu Sans Mono under the Bitstream Vera licence (see `fonts/`).

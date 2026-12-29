@@ -77,9 +77,10 @@ ColumnLayout {
             BdxButton {
                 compact: true
                 visible: root._password
-                text: root._revealed ? "Hide" : "Show"
+                //: Button that hides or shows the typed password
+                text: root._revealed ? qsTr("Hide") : qsTr("Show")
                 focusPolicy: Qt.NoFocus
-                Accessible.name: root._revealed ? "Hide password" : "Show password"
+                Accessible.name: root._revealed ? qsTr("Hide password") : qsTr("Show password")
                 onClicked: {
                     root._revealed = !root._revealed
                     field.echoMode = root._revealed ? TextInput.Normal : TextInput.Password

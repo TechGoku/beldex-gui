@@ -87,23 +87,32 @@ QtObject {
         case "stake": return blue
         case "bns": return amber
         case "token-register": case "token-mint": return green
-        case "token-burn": return red
+        case "burn": case "token-burn": return red
         case "token-update": return blue
         }
         return textDim
     }
     function kindLabel(kind) {
         switch (kind) {
-        case "in": return "RECEIVED"
-        case "out": return "SENT"
-        case "reward": return "MN REWARD"
-        case "miner": return "MINER REWARD"
-        case "stake": return "STAKE"
+        //: Badge on a transaction, in capitals: money that came in
+        case "in": return qsTr("RECEIVED")
+        //: Badge on a transaction, in capitals: money that went out
+        case "out": return qsTr("SENT")
+        //: Badge on a transaction, in capitals. MN = master node
+        case "reward": return qsTr("MN REWARD")
+        //: Badge on a transaction, in capitals
+        case "miner": return qsTr("MINER REWARD")
+        //: Badge on a transaction, in capitals: coins staked to a master node
+        case "stake": return qsTr("STAKE")
         case "bns": return "BNS"
-        case "token-register": return "NEW TOKEN"
-        case "token-mint": return "MINTED"
-        case "token-burn": return "BURNED"
-        case "token-update": return "UPDATED"
+        //: Badge on a transaction, in capitals: a token was created
+        case "token-register": return qsTr("NEW TOKEN")
+        //: Badge on a transaction, in capitals: new units of a token were made
+        case "token-mint": return qsTr("MINTED")
+        //: Badge on a transaction, in capitals: coins or tokens were destroyed for good
+        case "burn": case "token-burn": return qsTr("BURNED")
+        //: Badge on a transaction, in capitals: a token's details were changed
+        case "token-update": return qsTr("UPDATED")
         }
         return kind.toUpperCase()
     }
