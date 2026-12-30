@@ -287,6 +287,10 @@
         <source>The registration fee is burned and shown before you confirm. Values are encrypted with the name, so only people who know the name can look them up.</source>
         <translation>Die Registrierungsgebühr wird verbrannt und vor der Bestätigung angezeigt. Die Werte sind mit dem Namen verschlüsselt, sodass nur Personen sie nachschlagen können, die den Namen kennen.</translation>
     </message>
+    <message>
+        <source>This page asks your node which names belong to the addresses of your first account, so a public node can tell that they belong together. With your own node this stays private.</source>
+        <translation>Diese Seite fragt Ihren Node, welche Namen zu den Adressen Ihres ersten Kontos gehören. Ein öffentlicher Node kann daran erkennen, dass diese Adressen zusammengehören. Mit Ihrem eigenen Node bleibt das privat.</translation>
+    </message>
 </context>
 <context>
     <name>ConfirmTxDialog</name>

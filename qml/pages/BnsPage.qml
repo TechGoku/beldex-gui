@@ -12,6 +12,9 @@ BdxPage {
     title: qsTr("Beldex Name Service")
     subtitle: qsTr("Human-readable .bdx names for your wallet, BChat ID and BelNet address.")
 
+    // The names are read from the node only while this page is open (see Wallet.bnsWanted).
+    Binding { target: page.w; property: "bnsWanted"; value: page.visible && !Security.locked; when: page.w !== null }
+
     function startUpdate(rec) {
         editing = rec
         nameField.text = rec.name
@@ -103,6 +106,15 @@ BdxPage {
                     : qsTr("You don't own any BNS names yet. A new name appears here once its purchase is in a block.")
                 color: Theme.textFaint
                 font.italic: true
+                Layout.margins: Theme.pad
+            }
+            Mono {
+                visible: !App.usingLocalNode
+                text: qsTr("This page asks your node which names belong to the addresses of your first account, so a public node can tell that they belong together. With your own node this stays private.")
+                color: Theme.textFaint
+                font.pixelSize: 11
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
                 Layout.margins: Theme.pad
             }
         }

@@ -94,7 +94,7 @@ BdxDialog {
     Connections {
         target: DaemonManager
         function onProbed(address, ok, height, message) {
-            if (!root.opened || address !== root.probeAddress)
+            if (!root.visible || address !== root.probeAddress)
                 return
             root.probeAddress = ""
             if (ok && height > 0) {

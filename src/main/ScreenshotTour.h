@@ -1861,6 +1861,32 @@ public:
         next();
     }
 
+    // BELDEX_GUI_TOUR=names: the node is asked whose names they are only once the BNS page is opened. The question holds
+    // all addresses of the first account, which a public node could otherwise tie together after every sync.
+    void startNames()
+    {
+        step(1000, [this] { m_mgr.createWallet(tourWalletDir(), QStringLiteral("n"), QStringLiteral("violet-orbit-lantern-42"), 0); });
+        waitFor(500, 220, [this] { return m_mgr.wallet() && m_mgr.wallet()->synchronized(); });
+        step(300, [this] { m_mgr.wallet()->addSubaddress(QStringLiteral("shop")); });
+        step(9000, [this] {
+            check(m_mgr.wallet()->synchronized(), "synced");
+            check(!m_mgr.wallet()->bnsLoaded(), "names not asked for after a sync");
+            m_mgr.wallet()->refreshAll();   // as after every payment
+        });
+        step(6000, [this] {
+            check(!m_mgr.wallet()->bnsLoaded(), "nor after a refresh");
+            qInfo("tour: OPENING THE NAMES PAGE");
+            setProp("page", "bns");
+        });
+        waitFor(300, 40, [this] { return m_mgr.wallet()->bnsLoaded(); });
+        step(300, [this] { check(m_mgr.wallet()->bnsLoaded(), "read when the page is opened"); shot("names"); setProp("page", "overview"); });
+        step(3000, [this] {
+            qInfo("tour: %s (%d failure%s)", m_failures ? "FAILED" : "OK", m_failures, m_failures == 1 ? "" : "s");
+            QCoreApplication::exit(m_failures ? 1 : 0);
+        });
+        next();
+    }
+
     // BELDEX_GUI_TOUR=queue: during a long first scan, does what the user asks for get done soon, every time? A background
     // read that began just as the scan did used to hold everything behind it until the scan had ended.
     void startQueue()
@@ -2951,6 +2977,10 @@ public:
         }
         if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("cli")) {
             startCli();
+            return;
+        }
+        if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("names")) {
+            startNames();
             return;
         }
         if (qEnvironmentVariable("BELDEX_GUI_TOUR") == QLatin1String("queue")) {

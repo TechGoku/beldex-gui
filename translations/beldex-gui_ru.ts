@@ -288,6 +288,10 @@
         <source>The registration fee is burned and shown before you confirm. Values are encrypted with the name, so only people who know the name can look them up.</source>
         <translation>Плата за регистрацию сжигается; её сумма показывается до подтверждения. Значения зашифрованы с помощью имени, поэтому найти их могут только те, кто знает имя.</translation>
     </message>
+    <message>
+        <source>This page asks your node which names belong to the addresses of your first account, so a public node can tell that they belong together. With your own node this stays private.</source>
+        <translation>Эта страница спрашивает у вашего узла, какие имена принадлежат адресам вашего первого счёта, поэтому публичный узел может понять, что эти адреса связаны между собой. С собственным узлом это остаётся приватным.</translation>
+    </message>
 </context>
 <context>
     <name>ConfirmTxDialog</name>

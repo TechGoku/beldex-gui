@@ -176,6 +176,13 @@ void DaemonManager::postRpc(const QString &address, const QString &method,
 
 void DaemonManager::probe(const QString &address, int net, bool hasLogin)
 {
+#ifdef BELDEX_GUI_MOCK
+    // The demo never touches the network, and doesn't depend on whether a public node is up.
+    Q_UNUSED(net)
+    Q_UNUSED(hasLogin)
+    QTimer::singleShot(0, this, [this, address] { emit probed(address, true, 5953938, {}); });   // MockEngine's height
+    return;
+#endif
     const QString want = netName(net);
     auto denied = std::make_shared<bool>(false);
     postRpc(address, QStringLiteral("get_info"), [this, address, want, hasLogin, denied](bool ok, const QJsonObject &r) {

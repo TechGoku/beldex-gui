@@ -795,7 +795,7 @@ void Wallet::onListenerUpdated(bool historyMayChange, quint64 scanHeight)
     reloadBalances();
     if (historyMayChange) {
         reloadHistory();
-        if (m_synced && (!m_bnsLoaded || m_bnsFailed) && (!m_bnsRetry.isValid() || m_bnsRetry.elapsed() > 30000))
+        if (m_synced && m_bnsWanted && (!m_bnsLoaded || m_bnsFailed) && (!m_bnsRetry.isValid() || m_bnsRetry.elapsed() > 30000))
             reloadBns();     // the last read failed
         if (m_synced)
             reloadStakes();  // needs the node; while scanning it would block the worker until the scan ends
@@ -1175,10 +1175,26 @@ void Wallet::reloadStakes()
                                   });
 }
 
+void Wallet::setBnsWanted(bool wanted)
+{
+    if (wanted == m_bnsWanted)
+        return;
+    m_bnsWanted = wanted;
+    emit bnsChanged();
+    // Going back and forth between pages doesn't ask again each time.
+    if (wanted && (!m_bnsLoaded || m_bnsFailed || m_bnsStale || !m_bnsRetry.isValid() || m_bnsRetry.elapsed() > 60000))
+        reloadBns();
+}
+
 void Wallet::reloadBns()
 {
+    if (!m_bnsWanted) {   // only while the page is open, see bnsWanted
+        m_bnsStale = true;
+        return;
+    }
     if (!m_synced || !beginReload(Reload::Bns))
         return;
+    m_bnsStale = false;
     m_bnsRetry.start();
     runReload<std::vector<BnsRecord>>(Reload::Bns, [](IWallet &w) { return w.bnsRecords(); },
                                 [this](std::vector<BnsRecord> recs) {

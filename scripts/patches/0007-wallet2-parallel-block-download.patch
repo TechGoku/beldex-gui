@@ -1,5 +1,3 @@
-diff --git a/src/wallet/wallet2.cpp b/src/wallet/wallet2.cpp
-index c80aed518..3c3103781 100755
 --- a/src/wallet/wallet2.cpp
 +++ b/src/wallet/wallet2.cpp
 @@ -32,6 +32,9 @@
@@ -12,7 +10,7 @@ index c80aed518..3c3103781 100755
  #include <mutex>
  #include <fmt/core.h>
  #include <boost/format.hpp>
-@@ -3188,6 +3191,132 @@ void wallet2::refresh(bool trusted_daemon, uint64_t start_height, uint64_t & blo
+@@ -3188,6 +3191,159 @@
    refresh(trusted_daemon, start_height, blocks_fetched, received_money);
  }
  //----------------------------------------------------------------------------------------------------
@@ -26,7 +24,7 @@ index c80aed518..3c3103781 100755
 +{
 +  struct batch
 +  {
-+    cryptonote::rpc::http_client client;
++    std::unique_ptr<cryptonote::rpc::http_client> client;
 +    cryptonote::rpc::GET_BLOCKS_BIN::response res;
 +    bool ok = false;
 +    std::future<void> done;
@@ -36,6 +34,30 @@ index c80aed518..3c3103781 100755
 +  const bool no_miner_tx;
 +  const size_t depth;
 +  std::map<uint64_t, std::unique_ptr<batch>> pending;  // by start height
++  // Connections are kept and used again: a new one starts slowly, which on a distant node cost more than
++  // downloading in parallel gained.
++  std::vector<std::unique_ptr<cryptonote::rpc::http_client>> idle;
++
++  std::unique_ptr<cryptonote::rpc::http_client> connection()
++  {
++    if (!idle.empty())
++    {
++      auto c = std::move(idle.back());
++      idle.pop_back();
++      return c;
++    }
++    auto c = std::make_unique<cryptonote::rpc::http_client>();
++    c->copy_params_from(main);
++    if (std::string proxy = main.get_proxy(); !proxy.empty())
++      c->set_proxy(std::move(proxy));  // copy_params_from leaves the proxy out
++    return c;
++  }
++  // Only once its request has ended.
++  void recycle(batch &b)
++  {
++    if (b.client && idle.size() < depth)
++      idle.push_back(std::move(b.client));
++  }
 +
 +  static size_t configured_depth()
 +  {
@@ -56,10 +78,13 @@ index c80aed518..3c3103781 100755
 +  void clear()
 +  {
 +    for (auto &[h, b] : pending)
-+      b->client.cancel();
++      b->client->cancel();
 +    for (auto &[h, b] : pending)
++    {
 +      if (b->done.valid())
 +        b->done.wait();
++      recycle(*b);
++    }
 +    pending.clear();
 +  }
 +
@@ -69,9 +94,10 @@ index c80aed518..3c3103781 100755
 +    while (!pending.empty() && pending.begin()->first < next)
 +    {
 +      auto it = pending.begin();
-+      it->second->client.cancel();
++      it->second->client->cancel();
 +      if (it->second->done.valid())
 +        it->second->done.wait();
++      recycle(*it->second);
 +      pending.erase(it);
 +    }
 +    for (size_t k = 0; k < depth; ++k)
@@ -82,9 +108,7 @@ index c80aed518..3c3103781 100755
 +      if (pending.count(start))
 +        continue;
 +      auto b = std::make_unique<batch>();
-+      b->client.copy_params_from(main);
-+      if (std::string proxy = main.get_proxy(); !proxy.empty())
-+        b->client.set_proxy(std::move(proxy));  // copy_params_from leaves the proxy out
++      b->client = connection();
 +      try
 +      {
 +        b->done = std::async(std::launch::async, [bp = b.get(), start, nmt = no_miner_tx] {
@@ -94,7 +118,7 @@ index c80aed518..3c3103781 100755
 +            req.start_height = start;
 +            req.prune = true;
 +            req.no_miner_tx = nmt;
-+            bp->res = bp->client.binary<cryptonote::rpc::GET_BLOCKS_BIN>(cryptonote::rpc::GET_BLOCKS_BIN::names().front(), req);
++            bp->res = bp->client->binary<cryptonote::rpc::GET_BLOCKS_BIN>(cryptonote::rpc::GET_BLOCKS_BIN::names().front(), req);
 +            bp->ok = bp->res.status == cryptonote::rpc::STATUS_OK && bp->res.start_height == start && !bp->res.blocks.empty() &&
 +                     bp->res.blocks.size() == bp->res.output_indices.size();
 +          }
@@ -137,6 +161,7 @@ index c80aed518..3c3103781 100755
 +    blocks = std::move(b.res.blocks);
 +    o_indices = std::move(b.res.output_indices);
 +    current_height = b.res.current_height;
++    recycle(b);
 +    pending.erase(it);
 +    return true;
 +  }
@@ -145,7 +170,7 @@ index c80aed518..3c3103781 100755
  void wallet2::pull_and_parse_next_blocks(uint64_t start_height, uint64_t &blocks_start_height, std::list<crypto::hash> &short_chain_history, const std::vector<cryptonote::block_complete_entry> &prev_blocks, const std::vector<parsed_block> &prev_parsed_blocks, std::vector<cryptonote::block_complete_entry> &blocks, std::vector<parsed_block> &parsed_blocks, bool &last, bool &error, std::exception_ptr &exception)
  {
    error = false;
-@@ -3210,8 +3339,20 @@ void wallet2::pull_and_parse_next_blocks(uint64_t start_height, uint64_t &blocks
+@@ -3210,8 +3366,20 @@
      // pull the new blocks
      std::vector<cryptonote::rpc::GET_BLOCKS_BIN::block_output_indices> o_indices;
      uint64_t current_height;
@@ -167,7 +192,7 @@ index c80aed518..3c3103781 100755
  
      tools::threadpool& tpool = tools::threadpool::getInstance();
      tools::threadpool::waiter waiter;
-@@ -3231,6 +3372,14 @@ void wallet2::pull_and_parse_next_blocks(uint64_t start_height, uint64_t &blocks
+@@ -3231,6 +3399,14 @@
        // TODO sean -> parsed_blocks o_indices is now a nlohmann::json and o_indices is the struct from the binary
        parsed_blocks[i].o_indices = std::move(o_indices[i]);
      }
@@ -182,7 +207,7 @@ index c80aed518..3c3103781 100755
  
      std::mutex error_lock;
      for (size_t i = 0; i < blocks.size(); ++i)
-@@ -3794,6 +3943,12 @@ void wallet2::refresh(bool trusted_daemon, uint64_t start_height, uint64_t & blo
+@@ -3794,6 +3970,12 @@
    if (check_pool)
      process_pool_txs = get_pool_state(true /*refreshed*/);
  
@@ -195,7 +220,7 @@ index c80aed518..3c3103781 100755
    bool first = true, last = false;
    while(m_run.load(std::memory_order_relaxed))
    {
-@@ -3887,6 +4042,8 @@ void wallet2::refresh(bool trusted_daemon, uint64_t start_height, uint64_t & blo
+@@ -3887,6 +4069,8 @@
      {
        blocks_fetched += added_blocks;
        waiter.wait(&tpool);
@@ -204,11 +229,9 @@ index c80aed518..3c3103781 100755
        if(try_count < 3)
        {
          LOG_PRINT_L1("Another try pull_blocks (try_count=" << try_count << ")...");
-diff --git a/src/wallet/wallet2.h b/src/wallet/wallet2.h
-index 746dc70f1..24c0e6413 100755
 --- a/src/wallet/wallet2.h
 +++ b/src/wallet/wallet2.h
-@@ -1927,6 +1927,8 @@ private:
+@@ -1927,6 +1927,8 @@
      std::unordered_map<crypto::public_key, crypto::key_image> m_cold_key_images;
  
      std::atomic<bool> m_run;

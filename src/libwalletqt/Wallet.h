@@ -57,6 +57,9 @@ class Wallet : public QObject {
     Q_PROPERTY(bool balanceKnown READ balanceKnown NOTIFY balanceChanged)
     Q_PROPERTY(bool stakesLoaded READ stakesLoaded NOTIFY stakesChanged)
     Q_PROPERTY(bool bnsLoaded READ bnsLoaded NOTIFY bnsChanged)
+    // Set while the BNS page is open. Reading the names sends the node all addresses of the first account, which lets it
+    // tie them together, so it is never done in the background.
+    Q_PROPERTY(bool bnsWanted READ bnsWanted WRITE setBnsWanted NOTIFY bnsChanged)
     Q_PROPERTY(bool bnsFailed READ bnsFailed NOTIFY bnsChanged)      // the last read failed (it is tried again)
     Q_PROPERTY(bool tokensLoaded READ tokensLoaded NOTIFY tokensChanged)
 
@@ -145,6 +148,8 @@ public:
     bool balanceKnown() const { return m_accountsLoaded && (!m_historyUnread || m_totalBalance > 0); }
     bool stakesLoaded() const { return m_stakesLoaded; }
     bool bnsLoaded() const { return m_bnsLoaded; }
+    bool bnsWanted() const { return m_bnsWanted; }
+    void setBnsWanted(bool wanted);
     bool bnsFailed() const { return m_bnsFailed; }
     bool tokensLoaded() const { return m_tokensLoaded; }
     double syncSecondsLeft() const { return m_syncSecondsLeft; }
@@ -378,6 +383,7 @@ private:
     bool m_connecting = false;
     QElapsedTimer m_bnsRetry;
     bool m_bnsFailed = false, m_subsLoaded = false;
+    bool m_bnsWanted = false, m_bnsStale = false;   // stale: something of ours changed since the last read
     int m_nodeMisses = 0;
     quint64 m_epoch = 0, m_connectEpoch = 0;   // a new node or a rescan: answers to older questions are dropped
     bool m_rescanQueued = false;     // heights still arriving are the old scan's
